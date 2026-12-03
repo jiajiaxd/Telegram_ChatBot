@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHmac } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { DB } from '../functions/_shared/db.js';
+import { makeMathChallenge } from '../functions/_shared/bot-verify.js';
 import { LocalKV } from '../server/bindings/kv.js';
 import { onRequestPost } from '../functions/webhook.js';
 import { onRequest as verify } from '../functions/verify/[id].js';
@@ -14,6 +17,41 @@ const settings = {
   WHITELIST_ENABLED: 'true',
   TURNSTILE_FALLBACK_ENABLED: 'true',
 };
+
+function signMiniApp(userId, age = 0) {
+  const data = new URLSearchParams({
+    auth_date: String(Math.floor(Date.now() / 1000) - age),
+    query_id: 'fixture',
+    signature: 'fixture-signature',
+    user: JSON.stringify({ id: userId, first_name: 'Test' }),
+  });
+  const secret = createHmac('sha256', 'WebAppData').update(settings.BOT_TOKEN).digest();
+  const check = [...data].map(([name, value]) => `${name}=${value}`).join('\n');
+  data.set('hash', createHmac('sha256', secret).update(check).digest('hex'));
+  return data.toString();
+}
+
+const parseBold = text => Number(text.normalize('NFKC'));
+
+function checkMath(question, buttons, answer) {
+  const [, lhs, op, rhs] = /<b>([𝟎-𝟗]+) (🇨🇭|🇧🇼|🇯🇲) ([𝟎-𝟗]+) 🟰 ❓<\/b>/u.exec(question);
+  const a = parseBold(lhs);
+  const b = parseBold(rhs);
+  const results = [a + b, a - b, a * b, a / b];
+  assert.equal(Number.isInteger(a / b), true);
+  assert.equal(new Set(results).size, 4);
+  assert.equal(buttons.length, 4);
+  assert.ok(buttons.every(button => /^[𝟎-𝟗]+$/u.test(button.text)));
+  assert.deepEqual(buttons.map(button => parseBold(button.text)).sort((m, n) => m - n), results.sort((m, n) => m - n));
+  assert.equal(parseBold(buttons[answer].text), { '🇨🇭': a + b, '🇧🇼': a - b, '🇯🇲': a * b }[op]);
+}
+
+test('each arithmetic challenge presents the four results for the same operands', () => {
+  for (let i = 0; i < 300; i++) {
+    const { question, kb, answerIndex } = makeMathChallenge('fixture');
+    checkMath(question, kb[0], answerIndex);
+  }
+});
 
 async function fixture(t, fallback = true) {
   const previous = process.env.KV_PERSIST;
@@ -61,10 +99,10 @@ async function fixture(t, fallback = true) {
   const choose = (data, id) => webhook({ callback_query: {
     id: String(messageId++), from, data, message: { message_id: id, chat },
   } });
-  const open = (id, token) => verify({
+  const open = (id, token, initData = signMiniApp(uid)) => verify({
     env, params: { id },
     request: new Request(`${origin}/verify/${id}`, token
-      ? { method: 'POST', body: new URLSearchParams({ 'cf-turnstile-response': token }) } : undefined),
+      ? { method: 'POST', body: new URLSearchParams({ 'cf-turnstile-response': token, initData }) } : undefined),
   });
   const challenge = () => db().getVerify(uid);
   return { kv, db, calls, webhook, message, choose, open, challenge, setSiteverify: data => { result = data; } };
@@ -80,14 +118,7 @@ test('math, reset, saved message and stale callbacks', async t => {
   const prompt = bot.calls.find(call => call.body.text?.includes('🟰'));
   const rows = prompt.body.reply_markup.inline_keyboard;
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].length, 4);
-  assert.equal(new Set(rows[0].map(button => button.text)).size, 4);
-  const [, a, op, b] = /<b>(\d+) (🇨🇭|🇧🇼|🇯🇲) (\d+) 🟰 ❓<\/b>/.exec(prompt.body.text);
-  assert.equal(Number(rows[0][v.answer_index].text), {
-    '🇨🇭': Number(a) + Number(b),
-    '🇧🇼': Number(a) - Number(b),
-    '🇯🇲': Number(a) * Number(b),
-  }[op]);
+  checkMath(prompt.body.text, rows[0], v.answer_index);
   assert.equal(bot.calls.filter(x => x.method === 'copyMessage').length, 0);
   await bot.choose(`v:${v.challenge_id}:${v.answer_index}`, v.verify_msg_id);
   assert.equal((await bot.db().getUser(uid)).is_verified, 1);
@@ -113,11 +144,21 @@ test('Turnstile accepts the active challenge once and does not expose the secret
   const bot = await fixture(t);
   await bot.message('/reset');
   const v = await bot.challenge();
+  const prompt = bot.calls.find(call => call.body.text?.includes('🟰'));
+  const [button] = prompt.body.reply_markup.inline_keyboard[1];
+  assert.deepEqual(button.web_app, { url: `${origin}/verify/${v.challenge_id}` });
+  assert.equal(button.url, undefined);
   const response = await bot.open(v.challenge_id);
   const html = await response.text();
   assert.equal(response.status, 200);
   assert.match(html, /https:\/\/challenges.cloudflare.com\/turnstile\/v0\/api.js/);
+  assert.match(html, /https:\/\/telegram.org\/js\/telegram-web-app.js/);
   assert.match(html, /public-site-key/);
+  assert.match(response.headers.get('content-security-policy'), /frame-ancestors https:\/\/web.telegram.org/);
+  assert.equal((await bot.open(v.challenge_id, 'token', '')).status, 403);
+  assert.equal((await bot.open(v.challenge_id, 'token', signMiniApp(uid + 1))).status, 403);
+  assert.equal((await bot.open(v.challenge_id, 'token', signMiniApp(uid, 901))).status, 403);
+  assert.equal((await bot.open(v.challenge_id, 'token', signMiniApp(uid).replace('query_id=fixture', 'query_id=changed'))).status, 403);
   assert.doesNotMatch(html, /private-secret-key/);
   const payload = { success: true, hostname: 'verify.example.org', action: 'telegram_verify', cdata: v.challenge_id };
   bot.setSiteverify({ ...payload, hostname: 'somewhere-else.example.org' });
@@ -126,7 +167,36 @@ test('Turnstile accepts the active challenge once and does not expose the secret
   assert.equal((await bot.open(v.challenge_id, 'token')).status, 400);
   bot.setSiteverify(payload);
   await bot.message('forward this after Turnstile');
-  assert.equal((await bot.open(v.challenge_id, 'token')).status, 200);
+  // Run the inline Mini App script with Telegram and Turnstile client stubs.
+  const elements = {
+    status: { dataset: {} },
+    widget: { dataset: { sitekey: 'public-site-key', action: 'telegram_verify', challenge: v.challenge_id } },
+    retry: { hidden: true },
+  };
+  let closed = false;
+  let turnstileOptions;
+  const miniApp = { initData: signMiniApp(uid), ready() {}, expand() {}, close() { closed = true; } };
+  runInNewContext(/<script nonce="[^"]+">([\s\S]+?)<\/script>/.exec(html)[1], {
+    window: {
+      Telegram: { WebApp: miniApp },
+      turnstile: { render(_widget, options) { turnstileOptions = options; return 'widget-id'; } },
+    },
+    document: {
+      getElementById: id => elements[id],
+      createElement: () => ({}),
+      head: { append: script => script.onload() },
+    },
+    location: { pathname: `/verify/${v.challenge_id}` },
+    URLSearchParams,
+    fetch(path, { method, body }) {
+      assert.equal(path, `/verify/${v.challenge_id}`);
+      assert.equal(method, 'POST');
+      return bot.open(v.challenge_id, body.get('cf-turnstile-response'), body.get('initData'));
+    },
+  });
+  assert.equal(closed, false);
+  await turnstileOptions.callback('token');
+  assert.equal(closed, true);
   assert.equal((await bot.open(v.challenge_id, 'token')).status, 410);
   assert.equal((await bot.db().getUser(uid)).is_verified, 1);
   assert.equal((await bot.db().getMsgs(uid))[0].content, 'forward this after Turnstile');

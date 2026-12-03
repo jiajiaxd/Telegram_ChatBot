@@ -9,22 +9,21 @@ export function withVerificationLock(kv, uid, fn) {
   return withUserLock(kv, `verify:${uid}`, fn);
 }
 
+const boldDigits = [...'𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗'];
+const boldNumber = value => String(value).replace(/[0-9]/g, digit => boldDigits[Number(digit)]);
+
 export function makeMathChallenge(id) {
   const op = secureRandomInt(3);
-  let a = secureRandomInt(9) + 1;
-  const b = secureRandomInt(9) + 1;
-  if (op === 1) a += b;
-  const answer = [a + b, a - b, a * b][op];
-  const choices = new Set([answer]);
-  while (choices.size < 4) {
-    const n = answer + secureRandomInt(13) - 6;
-    if (n >= 1) choices.add(n);
-  }
-  const options = secureShuffle([...choices]);
+  const b = secureRandomInt(8) + 2;
+  // 4 − 2 和 4 ÷ 2 的结果相同，b 为 2 时从商为 3 的题目开始。
+  const quotient = b === 2 ? secureRandomInt(7) + 3 : secureRandomInt(8) + 2;
+  const a = b * quotient;
+  const results = [a + b, a - b, a * b, quotient];
+  const options = secureShuffle(results);
   return {
-    question: `<b>${a} ${['🇨🇭', '🇧🇼', '🇯🇲'][op]} ${b} 🟰 ❓</b>`,
-    answerIndex: options.indexOf(answer),
-    kb: [options.map((n, i) => ({ text: String(n), callback_data: `v:${id}:${i}` }))],
+    question: `<b>${boldNumber(a)} ${['🇨🇭', '🇧🇼', '🇯🇲'][op]} ${boldNumber(b)} 🟰 ❓</b>`,
+    answerIndex: options.indexOf(results[op]),
+    kb: [options.map((n, i) => ({ text: boldNumber(n), callback_data: `v:${id}:${i}` }))],
   };
 }
 
@@ -64,7 +63,7 @@ async function sendChallenge(ctx, uid, { pending, reset = false } = {}) {
   const origin = getTurnstileOrigin(settings, ctx.env);
   if (origin) {
     await kv.put(turnstileKey(id), String(uid), { expirationTtl: timeout });
-    kb.push([{ text: t('verify.turnstile'), url: `${origin}/verify/${id}` }]);
+    kb.push([{ text: t('verify.turnstile'), web_app: { url: `${origin}/verify/${id}` } }]);
   }
   const text = `${reset ? `${t('verify.reset')}\n\n` : ''}${t('verify.title', { question, seconds: timeout })}`;
   const result = await tg.sendMsg({ chatId: uid, text, kb });

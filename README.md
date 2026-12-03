@@ -8,11 +8,11 @@
 
 ## 验证
 
-第一次发送消息时，机器人会暂存该消息并发一道选择题。🇨🇭 表示加法，🇧🇼 表示减法，🇯🇲 表示乘法。答对后，机器人会转发暂存的第一条消息。默认时限为 300 秒，允许答错 3 次。
+第一次发送消息时，机器人会暂存该消息并发一道选择题。🇨🇭 表示加法，🇧🇼 表示减法，🇯🇲 表示乘法。四个选项分别是同一组数字的和、差、积、商。答对后，机器人会转发暂存的第一条消息。默认时限为 300 秒，允许答错 3 次。
 
 `/reset` 重置自己的验证状态并立即发新题。管理员可用 `/reset 用户ID` 要求指定用户在下次联系时重新验证。重置会使旧题和旧验证链接失效。
 
-Turnstile 回退需要 `TURNSTILE_HOSTNAME`、`TURNSTILE_SITE_KEY` 和 `TURNSTILE_SECRET_KEY`。可在 Telegram 管理菜单里打开或关闭。启用后只有当前答题的用户能收到临时验证链接，完成后返回 Telegram。
+Turnstile 回退需要 `TURNSTILE_HOSTNAME`、`TURNSTILE_SITE_KEY` 和 `TURNSTILE_SECRET_KEY`。可在 Telegram 管理菜单里打开或关闭。启用后，答题消息会提供 Turnstile 按钮，在 Telegram 的 Mini App 内打开。通过验证后自动关闭并回到聊天。
 
 ## 管理
 
