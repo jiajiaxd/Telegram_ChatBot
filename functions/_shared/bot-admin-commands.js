@@ -3,7 +3,13 @@ import { getAuditLogs, logAuditAction } from './audit-log.js';
 import { buildDetailText, fullUserKb } from './bot-keyboard.js';
 import { describeMessage } from './bot-forward.js';
 import { findBlockedRuleForMessage } from './bot-filter.js';
-import { parseStrictInt, fmtUtc8, parseAdminIds, shouldProcessMessageOnce } from './bot-utils.js';
+import {
+  parseStrictInt,
+  fmtUtc8,
+  parseAdminIds,
+  shouldProcessMessageOnce,
+  formatSendFailReason,
+} from './bot-utils.js';
 import { esc, name } from './tg.js';
 import { handleDataCommand } from './bot-admin-data.js';
 
@@ -84,7 +90,7 @@ export async function handleAdminCommand(msg, ctx) {
     const key = args[0]?.toUpperCase();
     const value = tail.slice(args[0]?.length || 0).trim();
     const result = await updateSetting(ctx, chatId, key, value);
-    if (result && ['BOT_LOCALE', 'ADMIN_IDS'].includes(key)) {
+    if (result && ['BOT_LOCALE', 'ADMIN_IDS', 'FORUM_GROUP_ID'].includes(key)) {
       const { setupCommands } = await import('./bot.js');
       await setupCommands(tg, await db.getAllSettings());
     }
@@ -96,9 +102,9 @@ export async function handleAdminCommand(msg, ctx) {
     if (command === 'search' && !tail) { await send(t('ops.searchUsage')); return true; }
     const users = command === 'search' ? await db.searchUsers(tail, 10) : await db.getRecentConvs(10);
     const lines = users.map(user =>
-      `<code>${user.user_id}</code> ${esc(name(user))}${user.last_at ? ` · ${fmtUtc8(user.last_at)}` : ''}`);
+      `<code>${user.user_id}</code> ${esc(name(user))}${user.remark ? ` (${esc(user.remark)})` : ''}${user.last_at ? ` · ${fmtUtc8(user.last_at)}` : ''}`);
     const kb = users.map(user => [{
-      text: name(user).slice(0, 40) || String(user.user_id),
+      text: (user.remark || name(user)).slice(0, 40) || String(user.user_id),
       callback_data: command === 'search' ? `ui:${user.user_id}` : `ml:${user.user_id}:1`,
     }]);
     await send(lines.join('\n') || t('list.none'), kb);
@@ -131,8 +137,10 @@ export async function handleAdminCommand(msg, ctx) {
         userId: uid, direction: 'outgoing', messageType: message.type,
         content: message.content, telegramMessageId: result.result?.message_id,
       });
+      await send(t('ops.sent'));
+    } else {
+      await send(t('admin.sendFail', { reason: formatSendFailReason(result, t) }));
     }
-    await send(t(result.ok ? 'ops.sent' : 'sendFail'));
   } else if (command === 'audit') {
     const entries = await getAuditLogs(kv, 10);
     const lines = entries.map(entry => `${fmtUtc8(entry.timestamp)}  <code>${entry.adminId}</code>  ${esc(entry.action)}\n${esc(JSON.stringify(entry.details || {}).slice(0, 150))}`);

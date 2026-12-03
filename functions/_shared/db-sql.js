@@ -8,7 +8,7 @@ const TGCB_BIN_FLAG_AES = 0x01
 
 const BUSINESS_TABLES = {
   settings: ['key', 'value'],
-  users: ['user_id', 'username', 'first_name', 'last_name', 'language_code', 'thread_id', 'is_verified', 'is_blocked', 'is_permanent_block', 'block_reason', 'blocked_by', 'created_at'],
+  users: ['user_id', 'username', 'first_name', 'last_name', 'language_code', 'thread_id', 'is_verified', 'is_blocked', 'is_permanent_block', 'block_reason', 'blocked_by', 'remark', 'created_at'],
   whitelist: ['user_id', 'reason', 'added_by', 'created_at'],
   messages: ['id', 'user_id', 'direction', 'content', 'message_type', 'telegram_message_id', 'created_at'],
   recent_convs: ['user_id', 'last_message', 'last_direction', 'last_at'],
@@ -306,8 +306,8 @@ async function restoreToD1(d1Store, records) {
 
   for (const item of records.users) {
     await d1Store.exec(
-      `INSERT OR REPLACE INTO users(user_id,username,first_name,last_name,language_code,thread_id,is_verified,is_blocked,is_permanent_block,block_reason,blocked_by,created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT OR REPLACE INTO users(user_id,username,first_name,last_name,language_code,thread_id,is_verified,is_blocked,is_permanent_block,block_reason,blocked_by,remark,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       item.user_id,
       item.username,
       item.first_name,
@@ -319,6 +319,7 @@ async function restoreToD1(d1Store, records) {
       item.is_permanent_block ?? 0,
       item.block_reason,
       item.blocked_by,
+      item.remark ?? null,
       item.created_at,
     )
 

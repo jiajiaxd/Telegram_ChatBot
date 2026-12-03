@@ -2,9 +2,11 @@
 // 回调处理器
 import { name, esc, unpackMediaContent } from './tg.js';
 import {
+  MAX_USER_REMARK_LENGTH,
   parseAdminIds, isProtectedAdminUid, canUserAppeal,
   editUserText, fmtMsgTime, getAdminNumericFieldConfig,
   setAdminNumericInput, clearAdminNumericInput,
+  setAdminRemarkInput, clearAdminRemarkInput,
 } from './bot-utils.js';
 import {
   fullUserKb, buildUserStatusText, buildUserHomeText,
@@ -164,6 +166,33 @@ async function handleCb(q, ctx) {
       await tg.answerCb({ id: q.id, text: t('cb.refreshed') });
       return;
     }
+    if (data.startsWith('rm:')) {
+      const uid = parseInt(data.slice(3), 10);
+      const u = await db.getUser(uid, { fresh: true });
+      if (!u) { await tg.answerCb({ id: q.id, text: t('admin.userNotFound') }); return; }
+      const threadId = adminGroup ? (message.message_thread_id || u.thread_id || 0) : 0;
+      if (kv) {
+        if (privateChat) {
+          await clearAdminNumericInput(kv, user.id);
+          await clearAdminFilterInput(kv, user.id);
+        }
+        await setAdminRemarkInput(kv, user.id, chatId, threadId, {
+          uid,
+          cardRef: { chatId, msgId, isMedia: Boolean(message.photo || message.video) },
+        });
+      }
+      await tg.answerCb({ id: q.id, text: t('cb.awaitRemark') });
+      await tg.sendMsg({
+        chatId,
+        threadId: adminGroup ? threadId : undefined,
+        text: t('remark.prompt', {
+          uid,
+          max: MAX_USER_REMARK_LENGTH,
+          remark: u.remark ? esc(u.remark) : t('list.none'),
+        }),
+      });
+      return;
+    }
     if (data.startsWith('ml:') || (privateChat && data.startsWith('mv:'))) {
       const [action, uid, pg, entry] = data.split(':');
       const page = Math.max(1, Math.min(100000, parseInt(pg, 10) || 1));
@@ -305,6 +334,7 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
     const type = action.split(':')[2] || 'text';
     if (kv && adminId) {
       await clearAdminNumericInput(kv, adminId);
+      await clearAdminRemarkInput(kv, adminId, chatId, 0);
       await setAdminFilterInput(kv, adminId, { action: 'add', type });
     }
     await tg.answerCb({ id: q.id, text: getMessageFilterTypeLabel(type, t) });
@@ -315,6 +345,7 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
   if (action === 'mf:remove') {
     if (kv && adminId) {
       await clearAdminNumericInput(kv, adminId);
+      await clearAdminRemarkInput(kv, adminId, chatId, 0);
       await setAdminFilterInput(kv, adminId, { action: 'remove' });
     }
     await tg.answerCb({ id: q.id });
@@ -335,6 +366,7 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
       return;
     }
 
+    await clearAdminRemarkInput(kv, adminId, chatId, 0);
     await setAdminNumericInput(kv, adminId, field);
     await tg.answerCb({ id: q.id, text: t('admin.awaitNumericInput') });
     await tg.sendMsg({ chatId, text: buildAdminNumericPromptText(t, cfg) });
@@ -355,7 +387,7 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
     const page = parseInt(action.split(':')[1] || '1', 10), ps = 8;
     const { users, total } = await db.getBlockedUsers(page, ps);
     const tp = Math.ceil(total / ps) || 1;
-    const lines = users.map(u => `• <code>${u.user_id}</code> ${esc(name(u))} — ${esc(u.block_reason || t('list.none'))}`).join('\n') || t('list.none');
+    const lines = users.map(u => `• <code>${u.user_id}</code> ${esc(name(u))}${u.remark ? ` (${esc(u.remark)})` : ''} — ${esc(u.block_reason || t('list.none'))}`).join('\n') || t('list.none');
     const nav = [];
     if (page > 1) nav.push({ text: `◀ ${page - 1}`, callback_data: `adm:bk:${page - 1}` });
     nav.push({ text: `📄 ${page}/${tp}`, callback_data: 'adm:none' });
@@ -371,7 +403,7 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
     const page = parseInt(action.split(':')[1] || '1', 10), ps = 8;
     const { users, total } = await db.getAllUsers(page, ps);
     const tp = Math.ceil(total / ps) || 1;
-    const lines = users.map(u => `• <code>${u.user_id}</code> ${esc(name(u))} ${u.is_blocked ? '⛔' : '✅'}`).join('\n') || t('list.none');
+    const lines = users.map(u => `• <code>${u.user_id}</code> ${esc(name(u))}${u.remark ? ` (${esc(u.remark)})` : ''} ${u.is_blocked ? '⛔' : '✅'}`).join('\n') || t('list.none');
     const nav = [];
     if (page > 1) nav.push({ text: `◀ ${page - 1}`, callback_data: `adm:ul:${page - 1}` });
     nav.push({ text: `📄 ${page}/${tp}`, callback_data: 'adm:none' });

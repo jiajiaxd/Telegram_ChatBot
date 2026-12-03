@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT,
   language_code TEXT, thread_id INTEGER, is_verified INTEGER DEFAULT 0,
   is_blocked INTEGER DEFAULT 0, is_permanent_block INTEGER DEFAULT 0,
-  block_reason TEXT, blocked_by TEXT, created_at TEXT
+  block_reason TEXT, blocked_by TEXT, remark TEXT, created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS thread_map (thread_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS messages (
@@ -67,15 +67,16 @@ export class D1Store {
   async getUser(userId) { return this.first('SELECT * FROM users WHERE user_id=?', userId) }
   async upsertUser(u) {
     await this.exec(
-      `INSERT INTO users(user_id,username,first_name,last_name,language_code,thread_id,is_verified,is_blocked,is_permanent_block,block_reason,blocked_by,created_at)
-       VALUES(?,?,?,?,?,?,0,0,0,NULL,NULL,?)
+      `INSERT INTO users(user_id,username,first_name,last_name,language_code,thread_id,is_verified,is_blocked,is_permanent_block,block_reason,blocked_by,remark,created_at)
+       VALUES(?,?,?,?,?,?,0,0,0,NULL,NULL,?,?)
        ON CONFLICT(user_id) DO UPDATE SET
          username=COALESCE(excluded.username,username),
          first_name=COALESCE(excluded.first_name,first_name),
          last_name=COALESCE(excluded.last_name,last_name),
-         language_code=COALESCE(excluded.language_code,language_code)`,
+         language_code=COALESCE(excluded.language_code,language_code),
+         remark=COALESCE(excluded.remark,remark)`,
       u.user_id, u.username || null, u.first_name || null, u.last_name || null,
-      u.language_code || null, u.thread_id || null, u.created_at || new Date().toISOString()
+      u.language_code || null, u.thread_id || null, u.remark || null, u.created_at || new Date().toISOString()
     )
   }
   async setUserThread(userId, threadId) {
@@ -98,9 +99,14 @@ export class D1Store {
   async updateUsername(userId, newUsername) {
     await this.exec('UPDATE users SET username=? WHERE user_id=?', newUsername, userId)
   }
+  async setUserRemark(userId, remark) {
+    const value = typeof remark === 'string' ? remark.trim() : ''
+    await this.exec('UPDATE users SET remark=? WHERE user_id=?', value || null, userId)
+    return this.getUser(userId)
+  }
   async searchUsers(query, limit = 10) {
     const q = `%${query}%`
-    return this.all('SELECT * FROM users WHERE CAST(user_id AS TEXT) LIKE ? OR username LIKE ? OR first_name LIKE ? LIMIT ?', q, q, q, limit)
+    return this.all('SELECT * FROM users WHERE CAST(user_id AS TEXT) LIKE ? OR username LIKE ? OR first_name LIKE ? OR last_name LIKE ? OR remark LIKE ? LIMIT ?', q, q, q, q, q, limit)
   }
   async getAllUsers(page = 1, pageSize = 20) {
     const offset = (page - 1) * pageSize
@@ -277,5 +283,8 @@ export class D1Store {
     for (const stmt of D1_SCHEMA.split(';').map(s => s.trim()).filter(Boolean)) {
       await this.exec(stmt)
     }
+    try {
+      await this.exec('ALTER TABLE users ADD COLUMN remark TEXT')
+    } catch {}
   }
 }

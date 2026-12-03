@@ -238,9 +238,20 @@ export class KVStore {
       if (u.username) await this.kv.delete(`username:${u.username.toLowerCase()}`)
       u.username = newUsername
       await this.kv.put(`user:${userId}`, JSON.stringify(u))
+      this._cacheSet(`user:${userId}`, u)
       if (newUsername) await this.kv.put(`username:${newUsername.toLowerCase()}`, String(userId))
     }
     _invalidateListsContaining('user:')
+  }
+  async setUserRemark(userId, remark) {
+    const u = await this.getUser(userId, { fresh: true })
+    if (!u) return null
+    const value = typeof remark === 'string' ? remark.trim() : ''
+    u.remark = value || null
+    await this.kv.put(`user:${userId}`, JSON.stringify(u))
+    this._cacheSet(`user:${userId}`, u)
+    _invalidateListsContaining('user:')
+    return u
   }
   async searchUsers(query, limit = 10) {
     const results = []
@@ -250,7 +261,13 @@ export class KVStore {
       const d = await this.kv.get(key.name)
       if (!d) continue
       const u = JSON.parse(d)
-      if (String(u.user_id).includes(q) || (u.username?.toLowerCase().includes(q)) || (u.first_name?.toLowerCase().includes(q)))
+      if (
+        String(u.user_id).includes(q)
+        || (u.username?.toLowerCase().includes(q))
+        || (u.first_name?.toLowerCase().includes(q))
+        || (u.last_name?.toLowerCase().includes(q))
+        || (u.remark?.toLowerCase().includes(q))
+      )
         results.push(u)
     }
     return results
@@ -606,6 +623,7 @@ export class KVStore {
       'dedupe:',
       'lock:user:',
       'lock:thread:',
+      'card_msg:',
       'stats:',
     ]
 

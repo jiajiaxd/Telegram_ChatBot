@@ -15,6 +15,7 @@ function fullUserKb(uid, u, t) {
       { text: t('kb.msgHistory'), callback_data: `ml:${uid}:1` },
     ],
     [
+      { text: t('kb.remark'), callback_data: `rm:${uid}` },
       { text: t('kb.refresh'), callback_data: `rf:${uid}` },
     ],
   ];
@@ -122,8 +123,10 @@ function userMainMenuKb(t) {
 }
 
 function buildCardText(user, u, t) {
+  const remark = u?.remark ?? user?.remark;
   return `👤 <b>${t('card.userInfo')}</b>\n\n` +
     `${t('card.name')}：${esc(name(user))}\n` +
+    `${t('card.remark')}：${remark ? esc(remark) : t('list.none')}\n` +
     `${t('card.username')}：${user.username ? '@' + esc(user.username) : t('list.none')}\n` +
     `${t('card.id')}：<code>${user.id ?? user.user_id}</code>\n` +
     `${t('card.language')}：${user.language_code || t('list.none')}\n` +
@@ -135,6 +138,7 @@ function buildDetailText(u, isWl = false, t) {
   return `👤 <b>${t('detail.title')}</b>\n\n` +
     `${t('detail.idLabel')}: <code>${u.user_id}</code>\n` +
     `${t('card.name')}: ${esc(name(u))}\n` +
+    `${t('card.remark')}: ${u.remark ? esc(u.remark) : t('list.none')}\n` +
     `${t('card.username')}: ${u.username ? '@' + esc(u.username) : t('list.none')}\n` +
     `${t('card.language')}: ${u.language_code || t('list.none')}\n` +
     `${t('card.status')}: ${u.is_blocked ? (u.is_permanent_block ? '♾️' : '⛔') : '✅'}\n` +

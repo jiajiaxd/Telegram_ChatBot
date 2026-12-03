@@ -53,10 +53,16 @@ export function getBotCommands(locale) {
     { command: 'wl', description: t('bot.cmd.wl') },
     { command: 'unwl', description: t('bot.cmd.unwl') },
     { command: 'info', description: t('bot.cmd.info') },
+    { command: 'remark', description: t('bot.cmd.remark') },
+    { command: 'delremark', description: t('bot.cmd.delremark') },
     { command: 'admin', description: t('bot.cmd.admin') },
     { command: 'filters', description: t('bot.cmd.filters') },
     { command: 'addfilter', description: t('bot.cmd.addfilter') },
     { command: 'delfilter', description: t('bot.cmd.delfilter') },
   ]
-  return { userCmds, adminCmds }
+  const topicAdminCmds = [
+    { command: 'remark', description: t('bot.cmd.topicRemark') },
+    { command: 'delremark', description: t('bot.cmd.topicDelremark') },
+  ]
+  return { userCmds, adminCmds, topicAdminCmds }
 }

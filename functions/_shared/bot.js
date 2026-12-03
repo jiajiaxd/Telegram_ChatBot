@@ -1,9 +1,19 @@
 import { TG, esc, name } from './tg.js';
 import { createBotT, getBotCommands, normalizeBotLocale } from './bot-i18n.js';
-import { parseAdminIds, canUserAppeal, reactSentOk, shouldProcessMessageOnce, sendUserMsg } from './bot-utils.js';
+import {
+  parseAdminIds,
+  canUserAppeal,
+  reactSentOk,
+  shouldProcessMessageOnce,
+  sendUserMsg,
+  formatSendFailReason,
+  notifySendFailure,
+  getAdminRemarkInput,
+  clearAdminRemarkInput,
+} from './bot-utils.js';
 import { buildUserHomeText, buildUserStatusText, userMainMenuKb, userMenuNavRow, buildMessageBlockedText } from './bot-keyboard.js';
 import { findBlockedRuleForMessage } from './bot-filter.js';
-import { sendToUserThreadOrAdminDm } from './bot-thread.js';
+import { applyUserRemark, sendToUserThreadOrAdminDm } from './bot-thread.js';
 import { describeMessage, forwardUserMessage } from './bot-forward.js';
 import { runAfterVerification, resetVerification, withVerificationLock } from './bot-verify.js';
 import { handleCb } from './bot-callback.js';
@@ -11,11 +21,18 @@ import { handleAdminPrivateMsg } from './bot-admin.js';
 import { logError } from './error-handler.js';
 
 export async function setupCommands(tg, settings) {
-  const { userCmds, adminCmds } = getBotCommands(normalizeBotLocale(settings.BOT_LOCALE));
+  const { userCmds, adminCmds, topicAdminCmds } = getBotCommands(normalizeBotLocale(settings.BOT_LOCALE));
   await tg.setMyCommands({ commands: userCmds });
   await tg.setMyCommands({ commands: userCmds, scope: { type: 'all_private_chats' } });
   for (const uid of parseAdminIds(settings.ADMIN_IDS)) {
     await tg.setMyCommands({ commands: adminCmds, scope: { type: 'chat', chat_id: uid } });
+  }
+  const groupId = parseInt(settings.FORUM_GROUP_ID, 10);
+  if (groupId && topicAdminCmds?.length) {
+    await tg.setMyCommands({
+      commands: topicAdminCmds,
+      scope: { type: 'chat_administrators', chat_id: groupId },
+    });
   }
 }
 
@@ -53,15 +70,80 @@ async function handleMsg(msg, ctx) {
 
   if (msg.chat.id === groupId && msg.is_topic_message) {
     if (!adminIds.includes(user.id)) return;
-    if (msg.text?.startsWith('/')) return;
-    const target = await db.getUserByThread(msg.message_thread_id);
+    const threadId = msg.message_thread_id;
+    const replyTopic = text => tg.sendMsg({ chatId: msg.chat.id, threadId, text, replyToMsgId: msg.message_id });
+
+    if (msg.text?.startsWith('/')) {
+      const trimmed = msg.text.trim();
+      const head = trimmed.split(/\s+/)[0];
+      const cmd = head.slice(1).split('@')[0].toLowerCase();
+      const tail = trimmed.slice(head.length).trim();
+
+      if (cmd === 'remark' || cmd === 'note' || cmd === 'delremark' || cmd === 'unremark' || cmd === 'clearremark') {
+        await clearAdminRemarkInput(kv, user.id, msg.chat.id, threadId);
+        const target = await db.getUserByThread(threadId);
+        if (!target) {
+          await replyTopic(t('remark.noTopicUser'));
+          return;
+        }
+        if (cmd === 'delremark' || cmd === 'unremark' || cmd === 'clearremark' || tail.toLowerCase() === 'clear' || tail === '-') {
+          const outcome = await applyUserRemark({ tg, db, kv, groupId, uid: target.user_id, rawRemark: '', t });
+          await replyTopic(outcome.text);
+          return;
+        }
+        if (!tail) {
+          await replyTopic(t('remark.usageTopic', {
+            remark: target.remark ? esc(target.remark) : t('list.none'),
+          }));
+          return;
+        }
+        const outcome = await applyUserRemark({ tg, db, kv, groupId, uid: target.user_id, rawRemark: tail, t });
+        await replyTopic(outcome.text);
+        return;
+      }
+
+      if (cmd === 'cancel' || cmd === 'clear') {
+        const pendingRemark = await getAdminRemarkInput(kv, user.id, msg.chat.id, threadId);
+        if (pendingRemark) {
+          await clearAdminRemarkInput(kv, user.id, msg.chat.id, threadId);
+          if (cmd === 'cancel') {
+            await replyTopic(t('remark.canceled'));
+          } else {
+            const outcome = await applyUserRemark({
+              tg, db, kv, groupId, uid: pendingRemark.uid, rawRemark: '', t, cardRef: pendingRemark.cardRef,
+            });
+            await replyTopic(outcome.text);
+          }
+          return;
+        }
+      }
+
+      await clearAdminRemarkInput(kv, user.id, msg.chat.id, threadId);
+      return;
+    }
+
+    const pendingRemark = await getAdminRemarkInput(kv, user.id, msg.chat.id, threadId);
+    if (pendingRemark) {
+      if (!msg.text) {
+        await replyTopic(t('remark.promptTextOnly'));
+        return;
+      }
+      await clearAdminRemarkInput(kv, user.id, msg.chat.id, threadId);
+      const outcome = await applyUserRemark({
+        tg, db, kv, groupId, uid: pendingRemark.uid, rawRemark: msg.text, t, cardRef: pendingRemark.cardRef,
+      });
+      await replyTopic(outcome.text);
+      return;
+    }
+
+    const target = await db.getUserByThread(threadId);
     if (!target) return;
 
     const blockedRule = findBlockedRuleForMessage(settings, msg);
     if (blockedRule) {
       await tg.sendMsg({
         chatId: msg.chat.id,
-        threadId: msg.message_thread_id,
+        threadId,
         text: buildMessageBlockedText(blockedRule, t),
       }).catch(() => {});
       return;
@@ -73,6 +155,13 @@ async function handleMsg(msg, ctx) {
     const forwardRes = await tg.copyMsg({ chatId: target.user_id, fromChatId: msg.chat.id, msgId: msg.message_id });
     if (!forwardRes?.ok) {
       console.error('admin topic forward failed:', forwardRes);
+      await notifySendFailure({
+        tg,
+        chatId: msg.chat.id,
+        threadId,
+        msgId: msg.message_id,
+        text: t('admin.sendFail', { reason: formatSendFailReason(forwardRes, t) }),
+      });
       return;
     }
 

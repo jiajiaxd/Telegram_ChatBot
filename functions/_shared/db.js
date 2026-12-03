@@ -68,6 +68,7 @@ export class DB {
   async blockUser(uid, r, by, perm) { return (await this._store()).blockUser(uid, r, by, perm) }
   async unblockUser(uid) { return (await this._store()).unblockUser(uid) }
   async updateUsername(uid, name) { return (await this._store()).updateUsername(uid, name) }
+  async setUserRemark(uid, remark) { return (await this._store()).setUserRemark(uid, remark) }
   async searchUsers(q, lim) { return (await this._store()).searchUsers(q, lim) }
   async getAllUsers(p, ps) { return (await this._store()).getAllUsers(p, ps) }
   async getBlockedUsers(p, ps) { return (await this._store()).getBlockedUsers(p, ps) }

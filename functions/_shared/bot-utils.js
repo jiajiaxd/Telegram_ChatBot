@@ -1,7 +1,10 @@
 // functions/_shared/bot-utils.js
 // Bot 共享工具函数
+import { esc } from './tg.js';
 
 const MESSAGE_REACTION_EMOJI = '✅';
+const MESSAGE_FAIL_REACTION_EMOJI = '❌';
+const MAX_USER_REMARK_LENGTH = 64;
 
 const VERIFY_OPTION_COUNT = 6;
 const VERIFY_OPTION_COLUMNS = 3;
@@ -92,6 +95,36 @@ async function clearAdminNumericInput(kv, adminId) {
   await kv.delete(getAdminNumericInputKey(adminId)).catch(() => {});
 }
 
+function getAdminRemarkInputKey(adminId, chatId, threadId = 0) {
+  return `pending:admin_remark:${adminId}:${chatId}:${threadId || 0}`;
+}
+
+async function setAdminRemarkInput(kv, adminId, chatId, threadId, payload) {
+  if (!kv) return;
+  await kv.put(getAdminRemarkInputKey(adminId, chatId, threadId), JSON.stringify(payload), { expirationTtl: 180 });
+}
+
+async function getAdminRemarkInput(kv, adminId, chatId, threadId) {
+  if (!kv) return null;
+  const raw = await kv.get(getAdminRemarkInputKey(adminId, chatId, threadId));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed?.uid ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearAdminRemarkInput(kv, adminId, chatId, threadId) {
+  if (!kv) return;
+  await kv.delete(getAdminRemarkInputKey(adminId, chatId, threadId)).catch(() => {});
+}
+
+function normalizeRemark(raw) {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
 function parseStrictInt(raw) {
   const v = String(raw || '').trim();
   if (!/^-?\d+$/.test(v)) return null;
@@ -173,6 +206,41 @@ async function sendUserPhoto({ tg, settings, waitUntil, chatId, fileId, url, cap
 async function reactSentOk({ tg, chatId, msgId, emoji = MESSAGE_REACTION_EMOJI }) {
   if (!chatId || !msgId) return;
   await tg.setMessageReaction({ chatId, msgId, emoji }).catch(() => {});
+}
+
+async function reactSentFail({ tg, chatId, msgId, emoji = MESSAGE_FAIL_REACTION_EMOJI }) {
+  if (!chatId || !msgId) return;
+  await tg.setMessageReaction({ chatId, msgId, emoji }).catch(() => {});
+}
+
+function formatSendFailReason(result, t) {
+  const code = Number(result?.error_code);
+  const desc = String(result?.description || '').trim();
+  if (code === 429) return t('sendFailReason.rateLimit');
+  if (code === 0 || (code >= 500 && code < 600)) return t('sendFailReason.timeout');
+  if (code === 403 && /blocked by the user|bot was blocked/i.test(desc)) return t('sendFailReason.blocked');
+  if (code === 403 && /user is deactivated/i.test(desc)) return t('sendFailReason.deactivated');
+  if (code === 400 && /chat not found/i.test(desc)) return t('sendFailReason.chatNotFound');
+  if (code === 400 && /TOPIC_CLOSED/i.test(desc)) return t('sendFailReason.topicClosed');
+  if (code === 400 && /(?:message thread not found|TOPIC_DELETED)/i.test(desc)) return t('sendFailReason.topicNotFound');
+  if (code === 400 && /message (?:to copy|can't be copied|not found)/i.test(desc)) return t('sendFailReason.cannotCopy');
+  return desc ? esc(desc.slice(0, 200)) : t('sendFailReason.unknown');
+}
+
+function formatUserSendFailText(result, t) {
+  const code = Number(result?.error_code);
+  if (code === 429) return t('sendFailRateLimit');
+  if (code === 0 || (code >= 500 && code < 600)) return t('sendFailTimeout');
+  return t('sendFail');
+}
+
+async function notifySendFailure({ tg, chatId, threadId, msgId, text }) {
+  if (!chatId || !text) return;
+  if (msgId) await reactSentFail({ tg, chatId, msgId });
+  const res = await tg.sendMsg({ chatId, threadId, text, replyToMsgId: msgId });
+  if (!res?.ok && msgId) {
+    await tg.sendMsg({ chatId, threadId, text });
+  }
 }
 
 function scheduleEditedUserMsgDelete({ tg, settings, waitUntil, chatId, msgId, kb }) {
@@ -270,6 +338,8 @@ function fmtMsgTime(ts) {
 
 export {
   MESSAGE_REACTION_EMOJI,
+  MESSAGE_FAIL_REACTION_EMOJI,
+  MAX_USER_REMARK_LENGTH,
   VERIFY_OPTION_COUNT,
   VERIFY_OPTION_COLUMNS,
   ADMIN_NUMERIC_INPUT_FIELDS,
@@ -285,6 +355,10 @@ export {
   setAdminNumericInput,
   getAdminNumericInput,
   clearAdminNumericInput,
+  setAdminRemarkInput,
+  getAdminRemarkInput,
+  clearAdminRemarkInput,
+  normalizeRemark,
   parseStrictInt,
   parseAdminIds,
   isProtectedAdminUid,
@@ -297,6 +371,10 @@ export {
   sendUserMsg,
   sendUserPhoto,
   reactSentOk,
+  reactSentFail,
+  formatSendFailReason,
+  formatUserSendFailText,
+  notifySendFailure,
   scheduleEditedUserMsgDelete,
   editUserText,
   editUserCaption,

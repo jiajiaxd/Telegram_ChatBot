@@ -1,33 +1,111 @@
 // functions/_shared/tg.js
 import { getDisplayName } from '../../shared/display-name.js'
 
+const DEFAULT_TIMEOUT_MS = 15000;
+const MEDIA_UPLOAD_TIMEOUT_MS = 45000;
+const MAX_RETRY_ATTEMPTS = 3;
+const MAX_NETWORK_RETRY_ATTEMPTS = 2;
+const MAX_RETRY_AFTER_SECONDS = 25;
+const RETRY_BACKOFF_MS = [500, 1500, 3000];
+const RETRYABLE_SERVER_STATUSES = new Set([500, 502, 503, 504]);
+const NO_TIMEOUT_RETRY_METHODS = new Set(['createForumTopic']);
+
+function parseRetryAfterSeconds(errorObj) {
+  const param = Number(errorObj?.parameters?.retry_after);
+  if (Number.isFinite(param) && param > 0) return param;
+  const match = /retry after\s+(\d+)/i.exec(String(errorObj?.description || ''));
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+async function parseErrorResponse(response) {
+  const text = await response.text().catch(() => '');
+  let description = text;
+  let parameters;
+  try {
+    const error = JSON.parse(text);
+    if (typeof error?.description === 'string') description = error.description;
+    if (error?.parameters && typeof error.parameters === 'object') {
+      parameters = error.parameters;
+    }
+  } catch {}
+  const result = { ok: false, error_code: response.status, description };
+  if (parameters) result.parameters = parameters;
+  return result;
+}
+
+function getRetryDelayMs(method, result, attempt, networkAttempts) {
+  if (attempt >= MAX_RETRY_ATTEMPTS) return null;
+  const code = result?.error_code;
+  if (code === 429) {
+    const retryAfter = parseRetryAfterSeconds(result);
+    if (retryAfter === null || retryAfter > MAX_RETRY_AFTER_SECONDS) return null;
+    return retryAfter * 1000 + 200;
+  }
+  if (RETRYABLE_SERVER_STATUSES.has(code)) {
+    if (code === 504 && NO_TIMEOUT_RETRY_METHODS.has(method)) return null;
+    return RETRY_BACKOFF_MS[attempt] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+  }
+  if (code === 0) {
+    if (NO_TIMEOUT_RETRY_METHODS.has(method)) return null;
+    if (networkAttempts >= MAX_NETWORK_RETRY_ATTEMPTS) return null;
+    return RETRY_BACKOFF_MS[attempt] ?? RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+  }
+  return null;
+}
+
 export class TG {
+  static sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
   constructor(token) {
     this.token = token;
     this.base  = `https://api.telegram.org/bot${token}`;
   }
 
-  async call(method, body = {}) {
-    try {
-      const r = await fetch(`${this.base}/${method}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!r.ok) {
-        const text = await r.text().catch(() => '');
-        let description = text;
-        try {
-          const error = JSON.parse(text);
-          if (typeof error?.description === 'string') description = error.description;
-        } catch {}
-        return { ok: false, error_code: r.status, description };
+  async _requestWithRetry(method, sendOnce) {
+    let attempt = 0;
+    let networkAttempts = 0;
+    while (true) {
+      let result;
+      try {
+        const r = await sendOnce();
+        if (!r.ok) {
+          result = await parseErrorResponse(r);
+        } else {
+          return await r.json();
+        }
+      } catch (e) {
+        result = { ok: false, error_code: 0, description: e?.message || 'network error' };
       }
-      return r.json();
-    } catch (e) {
-      return { ok: false, error_code: 0, description: e?.message || 'network error' };
+
+      const delayMs = getRetryDelayMs(method, result, attempt, networkAttempts);
+      if (delayMs === null) return result;
+      attempt += 1;
+      if (result.error_code === 0) networkAttempts += 1;
+      console.warn('[tg] retrying request', {
+        method,
+        attempt,
+        error_code: result.error_code,
+        delayMs,
+        description: result.description,
+      });
+      await TG.sleep(delayMs);
     }
+  }
+
+  async call(method, body = {}) {
+    const payload = JSON.stringify(body);
+    return this._requestWithRetry(method, () => fetch(`${this.base}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    }));
   }
 
   sendMsg({ chatId, text, threadId, kb, parseMode = 'HTML', replyToMsgId }) {
@@ -62,7 +140,21 @@ export class TG {
    * kind: 'photo' | 'document' | 'video' | 'audio' | 'animation' | 'voice'
    */
   async sendMediaUpload({ kind = 'document', chatId, blob, filename, caption, threadId, kb, parseMode = 'HTML' }) {
-    try {
+    const field = kind === 'photo' ? 'photo'
+      : kind === 'video' ? 'video'
+      : kind === 'audio' ? 'audio'
+      : kind === 'animation' ? 'animation'
+      : kind === 'voice' ? 'voice'
+      : 'document';
+    const method = kind === 'photo' ? 'sendPhoto'
+      : kind === 'video' ? 'sendVideo'
+      : kind === 'audio' ? 'sendAudio'
+      : kind === 'animation' ? 'sendAnimation'
+      : kind === 'voice' ? 'sendVoice'
+      : 'sendDocument';
+    const name = filename || (kind === 'photo' ? 'photo.jpg' : 'file.bin');
+
+    return this._requestWithRetry(method, () => {
       const form = new FormData();
       form.append('chat_id', String(chatId));
       if (threadId != null && threadId !== '') form.append('message_thread_id', String(threadId));
@@ -71,32 +163,13 @@ export class TG {
         if (parseMode) form.append('parse_mode', parseMode);
       }
       if (kb) form.append('reply_markup', JSON.stringify({ inline_keyboard: kb }));
-
-      const field = kind === 'photo' ? 'photo'
-        : kind === 'video' ? 'video'
-        : kind === 'audio' ? 'audio'
-        : kind === 'animation' ? 'animation'
-        : kind === 'voice' ? 'voice'
-        : 'document';
-      const method = kind === 'photo' ? 'sendPhoto'
-        : kind === 'video' ? 'sendVideo'
-        : kind === 'audio' ? 'sendAudio'
-        : kind === 'animation' ? 'sendAnimation'
-        : kind === 'voice' ? 'sendVoice'
-        : 'sendDocument';
-
-      const name = filename || (kind === 'photo' ? 'photo.jpg' : 'file.bin');
       form.append(field, blob, name);
-
-      const r = await fetch(`${this.base}/${method}`, { method: 'POST', body: form });
-      if (!r.ok) {
-        const text = await r.text().catch(() => '');
-        return { ok: false, error_code: r.status, description: text };
-      }
-      return r.json();
-    } catch (e) {
-      return { ok: false, error_code: 0, description: e?.message || 'network error' };
-    }
+      return fetch(`${this.base}/${method}`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(MEDIA_UPLOAD_TIMEOUT_MS),
+      });
+    });
   }
 
   /** Forward preserving "Forwarded from" header. */
@@ -157,6 +230,14 @@ export class TG {
 
   createTopic({ chatId, name }) {
     return this.call('createForumTopic', { chat_id: chatId, name });
+  }
+
+  editForumTopic({ chatId, threadId, name }) {
+    return this.call('editForumTopic', {
+      chat_id: chatId,
+      message_thread_id: threadId,
+      name,
+    });
   }
 
   getUserProfilePhotos({ userId, limit = 1 }) {

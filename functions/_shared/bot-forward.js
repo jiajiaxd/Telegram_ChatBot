@@ -1,5 +1,10 @@
 import { getOrCreateThread } from './bot-thread.js';
-import { reactSentOk, shouldProcessMessageOnce } from './bot-utils.js';
+import {
+  formatUserSendFailText,
+  notifySendFailure,
+  reactSentOk,
+  shouldProcessMessageOnce,
+} from './bot-utils.js';
 import { extractFileId, msgType, packMediaContent } from './tg.js';
 
 export function describeMessage(msg, t) {
@@ -13,7 +18,7 @@ export function describeMessage(msg, t) {
 export async function forwardUserMessage({ tg, db, kv, settings, t }, uid, { msgId, type, content }) {
   const chatId = Number(settings.FORUM_GROUP_ID);
   if (!chatId) {
-    await tg.sendMsg({ chatId: uid, text: t('badConfig') });
+    await notifySendFailure({ tg, chatId: uid, msgId, text: t('badConfig') });
     return;
   }
   if (!await shouldProcessMessageOnce(kv, 'user-to-admin-thread', uid, msgId)) return;
@@ -37,7 +42,12 @@ export async function forwardUserMessage({ tg, db, kv, settings, t }, uid, { msg
     result = await copy(threadId);
   }
   if (!result?.ok) {
-    await tg.sendMsg({ chatId: uid, text: t('sendFail') });
+    await notifySendFailure({
+      tg,
+      chatId: uid,
+      msgId,
+      text: formatUserSendFailText(result, t),
+    });
     return;
   }
   await db.addMsg({ userId: uid, direction: 'incoming', content, messageType: type, telegramMessageId: msgId })
