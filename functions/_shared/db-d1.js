@@ -143,7 +143,7 @@ export class D1Store {
   async getWhitelist(page = 1, pageSize = 20) {
     const offset = (page - 1) * pageSize
     const [entries, countRow] = await Promise.all([
-      this.all(`SELECT w.*, u.username, u.first_name, u.last_name FROM whitelist w LEFT JOIN users u ON w.user_id=u.user_id ORDER BY w.created_at DESC LIMIT ? OFFSET ?`, pageSize, offset),
+      this.all(`SELECT w.*, u.username, u.first_name, u.last_name, u.remark FROM whitelist w LEFT JOIN users u ON w.user_id=u.user_id ORDER BY w.created_at DESC LIMIT ? OFFSET ?`, pageSize, offset),
       this.first('SELECT COUNT(*) as cnt FROM whitelist'),
     ])
     return { users: entries, total: countRow?.cnt || 0 }
@@ -195,10 +195,10 @@ export class D1Store {
     return this.all('SELECT * FROM messages WHERE user_id=? AND created_at>? ORDER BY created_at ASC LIMIT ?', userId, since, limit)
   }
   async getRecentConvs(limit = 40) {
-    return this.all(`SELECT r.*, u.username, u.first_name, u.last_name, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id ORDER BY r.last_at DESC LIMIT ?`, limit)
+    return this.all(`SELECT r.*, u.username, u.first_name, u.last_name, u.remark, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id ORDER BY r.last_at DESC LIMIT ?`, limit)
   }
   async getRecentConvsSince(since, limit = 40) {
-    return this.all(`SELECT r.*, u.username, u.first_name, u.last_name, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id WHERE r.last_at>? ORDER BY r.last_at DESC LIMIT ?`, since, limit)
+    return this.all(`SELECT r.*, u.username, u.first_name, u.last_name, u.remark, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id WHERE r.last_at>? ORDER BY r.last_at DESC LIMIT ?`, since, limit)
   }
   async getAllMsgsRaw() { return this.all('SELECT * FROM messages') }
   async getAllRecentRaw() { return this.all('SELECT * FROM recent_convs') }
@@ -283,8 +283,9 @@ export class D1Store {
     for (const stmt of D1_SCHEMA.split(';').map(s => s.trim()).filter(Boolean)) {
       await this.exec(stmt)
     }
-    try {
+    const cols = await this.all('PRAGMA table_info(users)')
+    if (!cols.some(col => col?.name === 'remark')) {
       await this.exec('ALTER TABLE users ADD COLUMN remark TEXT')
-    } catch {}
+    }
   }
 }

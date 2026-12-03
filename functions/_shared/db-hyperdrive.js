@@ -462,7 +462,7 @@ export class HyperdriveStore {
     const offset = (page - 1) * pageSize
     const [entries, countRow] = await Promise.all([
       this._all(
-        'SELECT w.*, u.username, u.first_name, u.last_name FROM whitelist w LEFT JOIN users u ON w.user_id=u.user_id ORDER BY w.created_at DESC LIMIT $1 OFFSET $2',
+        'SELECT w.*, u.username, u.first_name, u.last_name, u.remark FROM whitelist w LEFT JOIN users u ON w.user_id=u.user_id ORDER BY w.created_at DESC LIMIT $1 OFFSET $2',
         [pageSize, offset],
       ),
       this._first('SELECT COUNT(*) as cnt FROM whitelist'),
@@ -516,13 +516,13 @@ export class HyperdriveStore {
   }
   async getRecentConvs(limit = 40) {
     return this._all(
-      'SELECT r.*, u.username, u.first_name, u.last_name, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id ORDER BY r.last_at DESC LIMIT $1',
+      'SELECT r.*, u.username, u.first_name, u.last_name, u.remark, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id ORDER BY r.last_at DESC LIMIT $1',
       [limit],
     )
   }
   async getRecentConvsSince(since, limit = 40) {
     return this._all(
-      'SELECT r.*, u.username, u.first_name, u.last_name, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id WHERE r.last_at>$1 ORDER BY r.last_at DESC LIMIT $2',
+      'SELECT r.*, u.username, u.first_name, u.last_name, u.remark, u.is_blocked FROM recent_convs r LEFT JOIN users u ON r.user_id=u.user_id WHERE r.last_at>$1 ORDER BY r.last_at DESC LIMIT $2',
       [since, limit],
     )
   }
