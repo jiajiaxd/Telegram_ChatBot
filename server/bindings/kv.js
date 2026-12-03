@@ -165,8 +165,20 @@ export class LocalKV {
     return val
   }
 
+  async putIfAbsent(key, value, options) {
+    await this._ensureReady()
+    const entry = this._mem.get(key)
+    if (entry && (!entry.exp || entry.exp > Date.now())) return false
+    this._write(key, value, options)
+    return true
+  }
+
   async put(key, value, options = {}) {
     await this._ensureReady()
+    this._write(key, value, options)
+  }
+
+  _write(key, value, options) {
     const strVal = typeof value === 'object' ? JSON.stringify(value) : String(value)
     let exp = null
     if (options.expirationTtl) {

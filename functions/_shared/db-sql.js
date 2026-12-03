@@ -382,20 +382,15 @@ async function restoreToD1(d1Store, records) {
  */
 export async function importBusinessDataSql(options = {}) {
   const {
-    sqlText = '',
+    records,
     target = 'kv',
     kvStore = null,
     d1Store = null,
     hyperdriveStore = null,
-    password = '',
     clearFn = null,
-    snapshotStore = null,
   } = options
 
-  if (!sqlText) throw new Error('SQL payload is required')
-  if (!password) throw new Error('AES password is required for encrypted export')
-
-  const records = await parseBusinessSql(sqlText, { password })
+  if (!records) throw new Error('Backup records are required')
 
   // 清空现有数据
   if (clearFn) await clearFn()

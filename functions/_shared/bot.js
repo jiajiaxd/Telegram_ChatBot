@@ -1,78 +1,24 @@
-// functions/_shared/bot.js
-// Bot 主入口 — 消息处理与命令注册
-import { TG, esc, name, msgType, extractFileId, packMediaContent } from './tg.js';
+import { TG, esc, name } from './tg.js';
 import { createBotT, getBotCommands, normalizeBotLocale } from './bot-i18n.js';
-import {
-  parseAdminIds, canUserAppeal, isPrivateChatId,
-  withUserLock, shouldProcessMessageOnce,
-  sendUserMsg, reactSentOk, editUserText,
-  getAdminNumericInput, clearAdminNumericInput,
-  getAdminNumericFieldConfig,
-  fmtUtc8,
-} from './bot-utils.js';
-import {
-  buildUserHomeText, buildUserStatusText, userMainMenuKb, userMenuNavRow,
-  buildMessageBlockedText, buildCardText, fullUserKb,
-  buildDetailText, buildAdminHomeText, adminMainMenuKb,
-  buildMessageFilterManageText, buildMessageFilterManageKb,
-  buildMessageFilterInputPrompt, getLocalizedMessageFilterRuleLabel,
-  getMessageFilterTypeLabel, buildAdminNumericPromptText,
-} from './bot-keyboard.js';
-import {
-  findBlockedRuleForMessage, addMessageFilterRule, removeMessageFilterRule,
-  parseMessageFilterInput, setAdminFilterInput,
-  getAdminFilterInput, clearAdminFilterInput,
-} from './bot-filter.js';
-import { getOrCreateThread, sendToUserThreadOrAdminDm } from './bot-thread.js';
-import { mkMathVerify, scheduleVerifyTimeout, handleWebAppVerify } from './bot-verify.js';
+import { parseAdminIds, canUserAppeal, reactSentOk, shouldProcessMessageOnce, sendUserMsg } from './bot-utils.js';
+import { buildUserHomeText, buildUserStatusText, userMainMenuKb, userMenuNavRow, buildMessageBlockedText } from './bot-keyboard.js';
+import { findBlockedRuleForMessage } from './bot-filter.js';
+import { sendToUserThreadOrAdminDm } from './bot-thread.js';
+import { describeMessage, forwardUserMessage } from './bot-forward.js';
+import { runAfterVerification, resetVerification, withVerificationLock } from './bot-verify.js';
 import { handleCb } from './bot-callback.js';
 import { handleAdminPrivateMsg } from './bot-admin.js';
-import { generateCode, generateWrongOptions } from './captcha.js';
-import {
-  rowsN, secureRandomInt, secureShuffle, randId,
-  VERIFY_OPTION_COUNT, VERIFY_OPTION_COLUMNS,
-} from './bot-utils.js';
-import { logError, silentCatch } from './error-handler.js';
+import { logError } from './error-handler.js';
 
-// ── 部署版本（用于 Mini App URL 缓存穿透）──────────────────────────────
-export const DEPLOY_VERSION = (() => {
-  try {
-    if (typeof require === 'undefined') return 'v1';
-    const fs = require('fs');
-    const path = require('path');
-    const crypto = require('crypto');
-    const idx = path.join(__dirname, '..', '..', 'dist', 'index.html');
-    if (fs.existsSync(idx)) {
-      const content = fs.readFileSync(idx);
-      return crypto.createHash('md5').update(content).digest('hex').slice(0, 8);
-    }
-  } catch { /* Workers / 无文件系统 */ }
-  return 'v1';
-})();
-
-// ── 命令与 Mini App 菜单注册 ──────────────────────────────────────────────
-export async function setupCommands(tg, locale = 'zh-hans') {
-  const normalized = normalizeBotLocale(locale);
-  const { userCmds, adminCmds } = getBotCommands(normalized);
+export async function setupCommands(tg, settings) {
+  const { userCmds, adminCmds } = getBotCommands(normalizeBotLocale(settings.BOT_LOCALE));
   await tg.setMyCommands({ commands: userCmds });
-  await tg.setMyCommands({ commands: adminCmds, scope: { type: 'all_private_chats' } });
-}
-
-export async function setupMiniAppMenu(tg, miniAppUrl, text = '面板') {
-  if (!miniAppUrl || typeof miniAppUrl !== 'string') return;
-  try {
-    const versionedUrl = miniAppUrl.includes('?')
-      ? `${miniAppUrl}&v=${DEPLOY_VERSION}`
-      : `${miniAppUrl}?v=${DEPLOY_VERSION}`;
-    await tg.setChatMenuButton({
-      menuButton: { type: 'web_app', text, web_app: { url: versionedUrl } },
-    });
-  } catch {
-    // 静默跳过，不影响核心流程
+  await tg.setMyCommands({ commands: userCmds, scope: { type: 'all_private_chats' } });
+  for (const uid of parseAdminIds(settings.ADMIN_IDS)) {
+    await tg.setMyCommands({ commands: adminCmds, scope: { type: 'chat', chat_id: uid } });
   }
 }
 
-// ── 入口函数 ──────────────────────────────────────────────────────────────────
 export async function processUpdate(update, env) {
   if (!env?.KV) { console.error('KV not bound'); return; }
   const db = env._db;
@@ -83,28 +29,28 @@ export async function processUpdate(update, env) {
     const locale = normalizeBotLocale(settings.BOT_LOCALE);
     const t = createBotT(locale);
     const tg = new TG(settings.BOT_TOKEN);
-    const ctx = { tg, db, kv: env.KV, settings, baseUrl: env.baseUrl || '', t, waitUntil: env.waitUntil };
+    const ctx = { tg, db, kv: env.KV, settings, env: env.env, t, waitUntil: env.waitUntil };
     if (update.message) await handleMsg(update.message, ctx);
     else if (update.callback_query) await handleCb(update.callback_query, ctx);
   } catch (e) { logError('BOT', 'processUpdate', e); }
 }
 
 // ── 消息处理器 ────────────────────────────────────────────────────────────────
-async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
+async function handleMsg(msg, ctx) {
+  const { tg, db, kv, settings, t, waitUntil } = ctx;
   if (!msg) return;
   const user = msg.from;
-  if (!user || user.is_bot) return;
-
-  // ── Web App 数据 — 必须在所有其他处理之前 ────────────────────────────────
-  if (msg.web_app_data) {
-    await handleWebAppVerify(msg, user, { tg, db, kv, settings, t, waitUntil });
-    return;
-  }
+  if (!user || user.is_bot || msg.web_app_data) return;
 
   const groupId = parseInt(settings.FORUM_GROUP_ID, 10);
   const adminIds = parseAdminIds(settings.ADMIN_IDS);
 
   // ── 群组话题：管理员 → 用户消息转发 ─────────────────────────────────────
+  if (adminIds.includes(user.id) && /^\/chatid(?:@\w+)?\s*$/i.test(msg.text || '')) {
+    await tg.sendMsg({ chatId: msg.chat.id, threadId: msg.message_thread_id, text: `<code>${msg.chat.id}</code>` });
+    return;
+  }
+
   if (msg.chat.id === groupId && msg.is_topic_message) {
     if (!adminIds.includes(user.id)) return;
     if (msg.text?.startsWith('/')) return;
@@ -132,18 +78,11 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
 
     await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
 
+    const outgoing = describeMessage(msg, t);
     const recordTask = db.addMsg({
-      userId: target.user_id,
-      direction: 'outgoing',
-      content: (() => {
-        const type = msgType(msg);
-        const fileId = extractFileId(msg);
-        if (fileId && type !== 'text') return packMediaContent(fileId, msg.caption || '');
-        return msg.text || msg.caption || t('content.media');
-      })(),
-      messageType: msgType(msg),
-      telegramMessageId: msg.message_id,
-    }).catch((e) => console.error('record admin topic msg failed:', e));
+      userId: target.user_id, direction: 'outgoing', content: outgoing.content,
+      messageType: outgoing.type, telegramMessageId: msg.message_id,
+    }).catch(e => console.error('record admin topic msg failed:', e));
     if (waitUntil) waitUntil(recordTask);
     else await recordTask;
     return;
@@ -151,15 +90,35 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
 
   if (msg.chat.type !== 'private') return;
 
-  // 更新用户信息
-  await db.upsertUser({
-    user_id: user.id, username: user.username,
-    first_name: user.first_name, last_name: user.last_name, language_code: user.language_code,
+  const saved = await withVerificationLock(kv, user.id, async () => {
+    await db.upsertUser({
+      user_id: user.id, username: user.username,
+      first_name: user.first_name, last_name: user.last_name, language_code: user.language_code,
+    });
   });
+  if (!saved.acquired) {
+    await tg.sendMsg({ chatId: user.id, text: t('verify.retry') });
+    return;
+  }
 
-  // ── 管理员私聊：控制面板或命令处理 ──────────────────────────────────────
-  if (adminIds.includes(user.id)) {
-    await handleAdminPrivateMsg(msg, user, { tg, db, kv, settings, groupId, t, waitUntil });
+  const isAdmin = adminIds.includes(user.id);
+  const [command = '', argument = ''] = (msg.text || '').trim().split(/\s+/);
+  if (command.split('@')[0].toLowerCase() === '/reset') {
+    if (argument && (!isAdmin || !/^\d{1,16}$/.test(argument) || !Number.isSafeInteger(Number(argument)) || Number(argument) < 1)) {
+      await tg.sendMsg({ chatId: user.id, text: t('verify.resetUsage') });
+      return;
+    }
+    if (!await shouldProcessMessageOnce(kv, 'reset', user.id, msg.message_id)) return;
+    const target = argument ? Number(argument) : user.id;
+    const result = await resetVerification(ctx, target, { immediate: target === user.id });
+    if (result !== 'sent') {
+      await tg.sendMsg({ chatId: user.id, text: t(`verify.resetResult.${result}`, { uid: target }) });
+    }
+    return;
+  }
+
+  if (isAdmin) {
+    await handleAdminPrivateMsg(msg, user, { ...ctx, groupId });
     return;
   }
 
@@ -240,169 +199,6 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
     return;
   }
 
-  // ── 白名单跳过 ───────────────────────────────────────────────────────────
-  const whitelisted = settings.WHITELIST_ENABLED === 'true' && await db.isWhitelisted(user.id);
-
-  if (!whitelisted) {
-    // ── Verification ──────────────────────────────────────────────────────
-    if (settings.VERIFICATION_ENABLED === 'true' && !dbUser?.is_verified) {
-      const lock = await withUserLock(
-        kv,
-        `verify-flow:${user.id}`,
-        async () => {
-          const latestUser = await db.getUser(user.id);
-          if (latestUser?.is_verified) return { done: true };
-
-          const timeout = Math.max(60, parseInt(settings.VERIFICATION_TIMEOUT || '300', 10));
-          const captchaType = settings.CAPTCHA_TYPE || 'math';
-          const existing = await db.getVerify(user.id);
-
-          if (existing && existing.expires_at > Date.now()) {
-            await sendUserMsg({ tg, settings, waitUntil, chatId: user.id, text: t('verify.completeFirst') });
-            return { done: true };
-          }
-
-          await kv.put(`pending:${user.id}`, JSON.stringify({ msgId: msg.message_id, type: msgType(msg) }), { expirationTtl: timeout });
-
-          if (captchaType === 'math') {
-            const { question, answer, kb } = mkMathVerify();
-            const r = await tg.sendMsg({ chatId: user.id, text: t('verify.title', { question }), kb });
-            const verifyMsgId = r?.result?.message_id;
-            await db.setVerify(user.id, { answer, captcha_type: 'math', verify_msg_id: verifyMsgId }, timeout);
-            scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId });
-            return { done: true };
-          }
-
-          if (captchaType === 'turnstile' || captchaType === 'recaptcha' || captchaType === 'recaptcha_v3' || captchaType === 'hcaptcha') {
-            const secretKey = captchaType === 'turnstile' ? settings.TURNSTILE_SECRET_KEY
-              : captchaType === 'recaptcha_v3' ? settings.RECAPTCHA_V3_SECRET_KEY
-              : captchaType === 'hcaptcha' ? settings.HCAPTCHA_SECRET_KEY
-              : settings.RECAPTCHA_SECRET_KEY;
-            if (!secretKey) {
-              const { question, answer, kb } = mkMathVerify();
-              const r = await tg.sendMsg({ chatId: user.id, text: t('verify.title', { question }), kb });
-              const verifyMsgId = r?.result?.message_id;
-              await db.setVerify(user.id, { answer, captcha_type: 'math', verify_msg_id: verifyMsgId }, timeout);
-              scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId });
-              return { done: true };
-            }
-            const siteUrl = settings.CAPTCHA_SITE_URL || baseUrl;
-            if (!siteUrl) {
-              const { question, answer, kb } = mkMathVerify();
-              const r = await tg.sendMsg({ chatId: user.id, text: t('verify.title', { question }), kb });
-              const verifyMsgId = r?.result?.message_id;
-              await db.setVerify(user.id, { answer, captcha_type: 'math', verify_msg_id: verifyMsgId }, timeout);
-              scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId });
-              return { done: true };
-            }
-            const webVerifyId = randId();
-            const r = await tg.sendMsg({ chatId: user.id, text: t('verify.webTitle'), kb: [[{ text: t('verify.webBtn'), web_app: { url: `${siteUrl}/api/verify/${webVerifyId}` } }]] });
-            const verifyMsgId = r?.result?.message_id;
-            await kv.put(`webverify:${webVerifyId}`, JSON.stringify({ userId: user.id, captchaType, verifyMsgId }), { expirationTtl: timeout + 60 });
-            await db.setVerify(user.id, { captcha_type: captchaType, web_verify_id: webVerifyId, verify_msg_id: verifyMsgId }, timeout);
-            scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId });
-            return { done: true };
-          }
-
-          const siteUrl = settings.CAPTCHA_SITE_URL || baseUrl;
-          if (!siteUrl) {
-            const { question, answer, kb } = mkMathVerify();
-            const r = await tg.sendMsg({ chatId: user.id, text: t('verify.title', { question }), kb });
-            const verifyMsgId = r?.result?.message_id;
-            await db.setVerify(user.id, { answer, captcha_type: 'math', verify_msg_id: verifyMsgId }, timeout);
-            scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId });
-            return { done: true };
-          }
-
-          const captchaId = randId();
-          const code = generateCode(captchaType);
-          await kv.put(`captcha_render:${captchaId}`, code, { expirationTtl: timeout + 60 });
-          const wrongs = generateWrongOptions(code, captchaType, VERIFY_OPTION_COUNT - 1);
-          const opts = secureShuffle([code, ...wrongs]);
-          const kb = rowsN(opts, VERIFY_OPTION_COLUMNS, o => ({ text: o, callback_data: `iv:${o}:${captchaId}` }));
-          const typeLabel = captchaType === 'image_alphanumeric' ? t('verify.imgAlpha') : t('verify.imgNum');
-          const caption = t('verify.image', { typeLabel });
-          const imgUrl = `${siteUrl}/api/captcha/${captchaId}`;
-          const r = await tg.sendPhoto({ chatId: user.id, url: imgUrl, caption, kb });
-          if (!r.ok) {
-            const { question, answer, kb: mathKb } = mkMathVerify();
-            const r2 = await tg.sendMsg({ chatId: user.id, text: t('verify.title', { question }), kb: mathKb });
-            const fallbackMsgId = r2?.result?.message_id;
-            await db.setVerify(user.id, { answer, captcha_type: 'math', verify_msg_id: fallbackMsgId }, timeout);
-            scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId: fallbackMsgId });
-            return { done: true };
-          }
-          const verifyMsgId = r?.result?.message_id;
-          await db.setVerify(user.id, { answer: code, captcha_id: captchaId, captcha_type: captchaType, verify_msg_id: verifyMsgId }, timeout);
-          scheduleVerifyTimeout({ waitUntil, tg, db, kv, userId: user.id, timeout, verifyMsgId });
-          return { done: true };
-        },
-        { ttlSeconds: 90, retries: 6, waitMs: 100 },
-      );
-
-      if (!lock.acquired) {
-        await sendUserMsg({ tg, settings, waitUntil, chatId: user.id, text: t('verify.completeFirst') });
-      }
-      return;
-    }
-  }
-
-  if (!groupId || isNaN(groupId)) {
-    await tg.sendMsg({ chatId: user.id, text: t('badConfig') });
-    return;
-  }
-
-  const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
-  if (!tid) { await tg.sendMsg({ chatId: user.id, text: t('sendFail') }); return; }
-
-  const shouldForward = await shouldProcessMessageOnce(kv, 'user-to-admin-thread', msg.chat.id, msg.message_id);
-  if (!shouldForward) return;
-
-  const res = await tg.copyMsg({ chatId: groupId, fromChatId: msg.chat.id, msgId: msg.message_id, threadId: tid });
-  if (res.ok) {
-    const recordTask = db.addMsg({
-      userId: user.id,
-      direction: 'incoming',
-      content: (() => {
-        const type = msgType(msg);
-        const fileId = extractFileId(msg);
-        if (fileId && type !== 'text') return packMediaContent(fileId, msg.caption || '');
-        return msg.text || msg.caption || t('content.media');
-      })(),
-      messageType: msgType(msg),
-      telegramMessageId: msg.message_id,
-    }).catch((e) => console.error('record user msg failed:', e));
-    if (waitUntil) waitUntil(recordTask);
-    else await recordTask;
-    await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
-    await tg.sendMsg({ chatId: user.id, text: t('sentToAdmin') });
-  } else {
-    console.warn('copyMsg failed (thread may be deleted), retrying with new thread:', res);
-    await db.clearUserThread(user.id);
-    const newTid = await getOrCreateThread(tg, db, user, groupId, kv, t);
-    if (newTid) {
-      const retry = await tg.copyMsg({ chatId: groupId, fromChatId: msg.chat.id, msgId: msg.message_id, threadId: newTid });
-      if (retry.ok) {
-        const recordTask = db.addMsg({
-          userId: user.id,
-          direction: 'incoming',
-          content: (() => {
-            const type = msgType(msg);
-            const fileId = extractFileId(msg);
-            if (fileId && type !== 'text') return packMediaContent(fileId, msg.caption || '');
-            return msg.text || msg.caption || t('content.media');
-          })(),
-          messageType: msgType(msg),
-          telegramMessageId: msg.message_id,
-        }).catch((e) => console.error('record retried user msg failed:', e));
-        if (waitUntil) waitUntil(recordTask);
-        else await recordTask;
-        await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
-        await tg.sendMsg({ chatId: user.id, text: t('sentToAdmin') });
-        return;
-      }
-    }
-    console.error('copyMsg retry also failed:', res);
-    await tg.sendMsg({ chatId: user.id, text: t('sendFail') });
-  }
+  const pending = describeMessage(msg, t);
+  await runAfterVerification(ctx, msg, pending, () => forwardUserMessage(ctx, user.id, pending));
 }

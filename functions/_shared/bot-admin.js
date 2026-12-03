@@ -1,28 +1,32 @@
 // functions/_shared/bot-admin.js
 // 管理员私聊消息处理
-import { name } from './tg.js';
 import {
   parseAdminIds, parseStrictInt,
   getAdminNumericInput, clearAdminNumericInput,
-  getAdminNumericFieldConfig, setAdminNumericInput,
+  getAdminNumericFieldConfig,
   shouldProcessMessageOnce,
 } from './bot-utils.js';
 import {
   buildAdminHomeText, adminMainMenuKb, fullUserKb,
   buildDetailText, buildMessageFilterManageText, buildMessageFilterManageKb,
   buildMessageFilterInputPrompt, getLocalizedMessageFilterRuleLabel,
-  getMessageFilterTypeLabel, buildAdminNumericPromptText,
+  buildAdminNumericPromptText,
 } from './bot-keyboard.js';
 import {
   addMessageFilterRule, removeMessageFilterRule,
-  parseMessageFilterInput, setAdminFilterInput,
+  parseMessageFilterInput,
   getAdminFilterInput, clearAdminFilterInput,
 } from './bot-filter.js';
 import { getOrCreateThread } from './bot-thread.js';
 import { sendUserMsg } from './bot-utils.js';
+import { runAfterVerification } from './bot-verify.js';
+import { describeMessage } from './bot-forward.js';
+import { handleAdminCommand } from './bot-admin-commands.js';
 import { logError } from './error-handler.js';
 
-async function handleAdminPrivateMsg(msg, user, { tg, db, kv, settings, groupId, t, waitUntil }) {
+async function handleAdminPrivateMsg(msg, user, ctx) {
+  const { tg, db, kv, settings, groupId, t, waitUntil } = ctx;
+  if (await handleAdminCommand(msg, ctx)) return;
   const protectedAdminIds = new Set(parseAdminIds(settings.ADMIN_IDS).map(Number));
 
   const sendPanel = async () => {
@@ -131,7 +135,7 @@ async function handleAdminPrivateMsg(msg, user, { tg, db, kv, settings, groupId,
     const cmd = parts[0].split('@')[0].slice(1).toLowerCase();
     const arg = parts[1];
 
-    if (cmd === 'panel') { await sendPanel(); return; }
+    if (cmd === 'admin') { await sendPanel(); return; }
     if (cmd === 'start') { await sendPanel(); return; }
     if (cmd === 'help') {
       await tg.sendMsg({ chatId: user.id, text: t('admin.helpText') });
@@ -237,30 +241,28 @@ async function handleAdminPrivateMsg(msg, user, { tg, db, kv, settings, groupId,
     return;
   }
 
-  const shouldForward = await shouldProcessMessageOnce(kv, 'admin-private-notify', msg.chat.id, msg.message_id);
-  if (!shouldForward) return;
+  await runAfterVerification(ctx, msg, describeMessage(msg, t), async () => {
+    const shouldForward = await shouldProcessMessageOnce(kv, 'admin-private-notify', msg.chat.id, msg.message_id);
+    if (!shouldForward) return;
 
-  await db.upsertUser({
-    user_id: user.id, username: user.username,
-    first_name: user.first_name, last_name: user.last_name, language_code: user.language_code,
-  });
-  const adminThreadId = await getOrCreateThread(tg, db, user, groupId, kv, t);
-  if (!adminThreadId) {
-    if (settings.ADMIN_NOTIFY_ENABLED === 'true') await sendPanel();
-    return;
-  }
+    const adminThreadId = await getOrCreateThread(tg, db, user, groupId, kv, t);
+    if (!adminThreadId) {
+      if (settings.ADMIN_NOTIFY_ENABLED === 'true') await sendPanel();
+      return;
+    }
 
-  const fwdRes = await tg.copyMsg({
-    chatId: groupId,
-    fromChatId: msg.chat.id,
-    msgId: msg.message_id,
-    threadId: adminThreadId,
+    const fwdRes = await tg.copyMsg({
+      chatId: groupId,
+      fromChatId: msg.chat.id,
+      msgId: msg.message_id,
+      threadId: adminThreadId,
+    });
+    if (fwdRes.ok) {
+      await tg.sendMsg({ chatId: user.id, text: t('admin.forwarded') });
+    } else if (settings.ADMIN_NOTIFY_ENABLED === 'true') {
+      await sendPanel();
+    }
   });
-  if (fwdRes.ok) {
-    await tg.sendMsg({ chatId: user.id, text: t('admin.forwarded') });
-  } else if (settings.ADMIN_NOTIFY_ENABLED === 'true') {
-    await sendPanel();
-  }
 }
 
 export { handleAdminPrivateMsg };

@@ -224,12 +224,15 @@ async function withUserLock(kv, userLockId, fn, { ttlSeconds = 60, retries = 8, 
   let token = null;
 
   for (let i = 0; i < retries; i++) {
-    const existing = await kv.get(lockKey);
-    if (!existing) {
-      const candidate = randId();
+    const candidate = randId();
+    if (kv.putIfAbsent) {
+      if (await kv.putIfAbsent(lockKey, candidate, { expirationTtl: ttl })) {
+        token = candidate;
+        break;
+      }
+    } else if (!await kv.get(lockKey)) {
       await kv.put(lockKey, candidate, { expirationTtl: ttl });
-      const holder = await kv.get(lockKey);
-      if (holder === candidate) {
+      if (await kv.get(lockKey) === candidate) {
         token = candidate;
         break;
       }

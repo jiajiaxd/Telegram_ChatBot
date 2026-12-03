@@ -1,36 +1,39 @@
 // functions/_shared/bot-callback.js
 // 回调处理器
-import { name, esc } from './tg.js';
+import { name, esc, unpackMediaContent } from './tg.js';
 import {
   parseAdminIds, isProtectedAdminUid, canUserAppeal,
-  editUserText, withUserLock, shouldProcessMessageOnce,
-  fmtMsgTime, fmtUtc8, rowsN, parseBoundedInt,
-  getInlineKbMsgDeleteSeconds, getAdminNumericFieldConfig,
-  ADMIN_NUMERIC_INPUT_FIELDS,
-  setAdminNumericInput, clearAdminNumericInput, getAdminNumericInput,
+  editUserText, fmtMsgTime, getAdminNumericFieldConfig,
+  setAdminNumericInput, clearAdminNumericInput,
 } from './bot-utils.js';
 import {
   fullUserKb, buildUserStatusText, buildUserHomeText,
   userMainMenuKb, userMenuNavRow, buildDetailText,
   buildMessageFilterManageKb, buildMessageFilterManageText,
-  buildMessageFilterInputPrompt, getLocalizedMessageFilterRuleLabel,
-  getMessageFilterTypeLabel, buildAdminHomeText, buildCardText,
-  adminMainMenuKb, adminFeatureMenuKb, adminListMenuKb,
-  buildAdminNumericPromptText,
+  buildMessageFilterInputPrompt, getMessageFilterTypeLabel,
+  buildAdminHomeText, buildCardText, adminMainMenuKb,
+  adminFeatureMenuKb, adminListMenuKb, buildAdminNumericPromptText,
 } from './bot-keyboard.js';
-import {
-  addMessageFilterRule, removeMessageFilterRule,
-  setAdminFilterInput, clearAdminFilterInput,
-  getAdminFilterInput, parseMessageFilterRules,
-} from './bot-filter.js';import { getOrCreateThread } from './bot-thread.js';
+import { setAdminFilterInput, clearAdminFilterInput } from './bot-filter.js';
+import { handleAdminConfirmation } from './bot-admin-data.js';
 import { handleVerifyAnswer } from './bot-verify.js';
-import { logError, silentCatch } from './error-handler.js';
+import { logError } from './error-handler.js';
 
-async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
+const historyPageSize = 8;
+const mediaFields = {
+  photo: 'photo', video: 'video', animation: 'animation', sticker: 'sticker',
+  voice: 'voice', audio: 'audio', video_note: 'video_note', document: 'document',
+};
+
+async function handleCb(q, ctx) {
+  const { tg, db, kv, settings, t, waitUntil } = ctx;
   const { data, from: user, message } = q;
+  if (!message || typeof data !== 'string') return;
   const chatId = message.chat.id;
+  const privateChat = message.chat.type === 'private' && chatId === user.id;
+  const adminGroup = chatId === Number(settings.FORUM_GROUP_ID);
+  if (!privateChat && !adminGroup) return;
   const msgId = message.message_id;
-  const groupId = parseInt(settings.FORUM_GROUP_ID, 10);
   const adminIds = parseAdminIds(settings.ADMIN_IDS);
   const isAdmin = adminIds.includes(user.id);
 
@@ -64,24 +67,13 @@ async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
       return;
     }
 
-    // ── Math verification ─────────────────────────────────────────────────────
-    if (data.startsWith('v:')) {
-      const sel = data.slice(2);
-      await handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, null, t);
-      return;
-    }
-
-    // ── Image verification ────────────────────────────────────────────────────
-    if (data.startsWith('iv:')) {
-      const match = data.match(/^iv:(.+):([a-f0-9]+)$/);
-      if (!match) { await tg.answerCb({ id: q.id, text: t('verify.mismatch'), alert: true }); return; }
-      const [, sel, captchaId] = match;
-      await handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, captchaId, t);
+    if (data.startsWith('v:') || data.startsWith('iv:')) {
+      await handleVerifyAnswer(ctx, q);
       return;
     }
 
     // ── Appeal ────────────────────────────────────────────────────────────────
-    if (data.startsWith('appeal:')) {
+    if (privateChat && data.startsWith('appeal:')) {
       const blockedUser = await db.getUser(user.id);
       const canAppealUser = canUserAppeal(blockedUser, settings);
 
@@ -108,6 +100,8 @@ async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
     }
 
     if (!isAdmin) { await tg.answerCb({ id: q.id, text: t('cb.noPermission'), alert: true }); return; }
+
+    if (privateChat && data.startsWith('op:')) { await handleAdminConfirmation(q, ctx); return; }
 
     // ── Admin callbacks ───────────────────────────────────────────────────────
     if (data.startsWith('bl:')) {
@@ -166,23 +160,50 @@ async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
     }
     if (data.startsWith('rf:')) {
       const uid = parseInt(data.slice(3), 10);
-      const u = await db.getUser(uid);
       await refreshCard(tg, db, chatId, msgId, uid, message, t);
       await tg.answerCb({ id: q.id, text: t('cb.refreshed') });
       return;
     }
-    if (data.startsWith('ml:')) {
-      const [, uid, pg] = data.split(':');
-      const page = parseInt(pg || '1', 10), ps = 8;
-      const msgs = await db.getMsgs(parseInt(uid, 10), ps, (page - 1) * ps);
+    if (data.startsWith('ml:') || (privateChat && data.startsWith('mv:'))) {
+      const [action, uid, pg, entry] = data.split(':');
+      const page = Math.max(1, Math.min(100000, parseInt(pg, 10) || 1));
+      const msgs = await db.getMsgs(Number(uid), historyPageSize + 1, (page - 1) * historyPageSize);
       if (!msgs.length) { await tg.answerCb({ id: q.id, text: t('cb.noRecord') }); return; }
-      const lines = msgs.map(m => `[${fmtMsgTime(m.created_at)}] ${m.direction === 'incoming' ? '→' : '←'} ${esc((m.content || '').slice(0, 36))}`).join('\n');
-      const hasMore = msgs.length === ps;
+      const rows = msgs.slice(0, historyPageSize);
+      if (action === 'mv') {
+        const record = rows[Number(entry)];
+        if (!record) { await tg.answerCb({ id: q.id, text: t('cb.noRecord') }); return; }
+        const field = Object.hasOwn(mediaFields, record.message_type) && mediaFields[record.message_type];
+        const { fileId, caption } = unpackMediaContent(record.content);
+        const max = 4096;
+        const text = record.content || t('content.media');
+        const result = field ? await tg.call(`send${field.split('_').map(word => word[0].toUpperCase() + word.slice(1)).join('')}`, {
+          chat_id: chatId, [field]: fileId, caption: !['sticker', 'video_note'].includes(field) ? caption.slice(0, 1024) : undefined,
+        }) : null;
+        if (!result?.ok) {
+          for (let pos = 0; pos < text.length; pos += max) {
+            await tg.sendMsg({ chatId, text: text.slice(pos, pos + max), parseMode: null });
+          }
+        }
+        await tg.answerCb({ id: q.id });
+        return;
+      }
+      const lines = rows.map((m, i) => {
+        const outgoing = m.direction === 'incoming' ? '→' : '←';
+        const content = m.message_type === 'text' ? m.content : unpackMediaContent(m.content).caption || m.message_type;
+        return `${i + 1}. [${fmtMsgTime(m.created_at)}] ${outgoing} ${esc((content || '').slice(0, 45))}`;
+      }).join('\n');
       const nav = [];
       if (page > 1) nav.push({ text: `◀ ${page - 1}`, callback_data: `ml:${uid}:${page - 1}` });
       nav.push({ text: `📄 ${page}`, callback_data: 'adm:none' });
-      if (hasMore) nav.push({ text: `${page + 1} ▶`, callback_data: `ml:${uid}:${page + 1}` });
-      await editCard(tg, chatId, msgId, message, `📨 <b>${t('msgHistoryTitle', { page })}</b>\n\n<code>${lines}</code>`, [nav, [{ text: t('cb.back'), callback_data: `ui:${uid}` }]]);
+      if (msgs.length > historyPageSize) nav.push({ text: `${page + 1} ▶`, callback_data: `ml:${uid}:${page + 1}` });
+      const kb = [nav];
+      if (privateChat) {
+        const buttons = rows.map((_, index) => ({ text: String(index + 1), callback_data: `mv:${uid}:${page}:${index}` }));
+        kb.push(buttons);
+      }
+      kb.push([{ text: t('cb.back'), callback_data: `ui:${uid}` }]);
+      await editCard(tg, chatId, msgId, message, `📨 <b>${t('msgHistoryTitle', { page })}</b>\n\n<code>${lines}</code>`, kb);
       await tg.answerCb({ id: q.id });
       return;
     }
@@ -270,39 +291,7 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
   if (action === 'tf') return toggle('BOT_COMMAND_FILTER', t('panel.cmdFilter'));
   if (action === 'tn') return toggle('ADMIN_NOTIFY_ENABLED', t('panel.adminNotify'));
 
-  if (action === 'ct') {
-    const all = ['math', 'image_numeric', 'image_alphanumeric', 'turnstile', 'recaptcha', 'recaptcha_v3', 'hcaptcha'];
-    const labelMap = {
-      math: t('panel.cap.math'),
-      image_numeric: t('panel.cap.imageNumeric'),
-      image_alphanumeric: t('panel.cap.imageAlnum'),
-      turnstile: t('panel.cap.turnstile'),
-      recaptcha: t('panel.cap.recaptcha'),
-      recaptcha_v3: t('panel.cap.recaptchaV3'),
-      hcaptcha: t('panel.cap.hcaptcha'),
-    };
-    const cur = settings.CAPTCHA_TYPE || 'math';
-    const btns = all.map(type => ({
-      text: (type === cur ? '✅ ' : '') + (labelMap[type] || type),
-      callback_data: `adm:ct:set:${type}`,
-    }));
-    const kb = rowsN(btns, 2, b => b);
-    kb.push([{ text: t('cb.back'), callback_data: 'adm:cfg' }]);
-    await editUserText({ tg, settings, waitUntil, chatId, msgId, text: t('panel.captchaType') + '：', kb });
-    await tg.answerCb({ id: q.id }).catch(() => {});
-    return;
-  }
-
-  if (action.startsWith('ct:set:')) {
-    const type = action.slice('ct:set:'.length);
-    const all = ['math', 'image_numeric', 'image_alphanumeric', 'turnstile', 'recaptcha', 'recaptcha_v3', 'hcaptcha'];
-    if (all.includes(type)) {
-      await db.setSetting('CAPTCHA_TYPE', type);
-    }
-    await openFeatureMenu();
-    await tg.answerCb({ id: q.id, text: t('captchaTypeSwitched') });
-    return;
-  }
+  if (action === 'ts') return toggle('TURNSTILE_FALLBACK_ENABLED', t('verify.turnstile'));
 
   if (action === 'mf') {
     if (kv && adminId) await clearAdminFilterInput(kv, adminId);

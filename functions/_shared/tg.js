@@ -13,6 +13,7 @@ export class TG {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10000),
       });
       if (!r.ok) {
         const text = await r.text().catch(() => '');
@@ -28,7 +29,7 @@ export class TG {
     return this.call('sendMessage', {
       chat_id: chatId, text,
       message_thread_id: threadId,
-      parse_mode: parseMode,
+      parse_mode: parseMode || undefined,
       disable_web_page_preview: true,
       reply_to_message_id: replyToMsgId,
       reply_markup: kb ? { inline_keyboard: kb } : undefined,
@@ -162,7 +163,7 @@ export class TG {
   }
 
   async fetchFile(filePath) {
-    return fetch(`https://api.telegram.org/file/bot${this.token}/${filePath}`);
+    return fetch(`https://api.telegram.org/file/bot${this.token}/${filePath}`, { signal: AbortSignal.timeout(45000) });
   }
 
   /**

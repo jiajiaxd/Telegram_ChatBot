@@ -1,19 +1,8 @@
 // functions/_shared/bot-keyboard.js
 // Bot 键盘与文本构建
 import { esc, name } from './tg.js';
-import { createBotT } from './bot-i18n.js';
-import {
-  rowsN,
-  getInlineKbMsgDeleteSeconds,
-  getAdminNumericFieldConfig,
-  parseAdminIds,
-  fmtUtc8,
-} from './bot-utils.js';
-import {
-  findMatchedMessageFilterRule,
-  normalizeMessageFilterRule,
-  parseMessageFilterRules,
-} from '../../shared/message-filters.js';
+import { getInlineKbMsgDeleteSeconds, fmtUtc8 } from './bot-utils.js';
+import { normalizeMessageFilterRule, parseMessageFilterRules } from '../../shared/message-filters.js';
 
 function fullUserKb(uid, u, t) {
   return [
@@ -32,15 +21,6 @@ function fullUserKb(uid, u, t) {
 }
 
 function adminFeatureMenuKb(s, t) {
-  const capLabelMap = {
-    image_numeric: t('panel.cap.imageNumeric'),
-    image_alphanumeric: t('panel.cap.imageAlnum'),
-    turnstile: t('panel.cap.turnstile'),
-    recaptcha: t('panel.cap.recaptcha'),
-    recaptcha_v3: t('panel.cap.recaptchaV3'),
-    hcaptcha: t('panel.cap.hcaptcha'),
-  };
-  const capLabel = capLabelMap[s.CAPTCHA_TYPE] || t('panel.cap.math');
   const inlineKbDeleteSec = getInlineKbMsgDeleteSeconds(s);
   const filterCount = parseMessageFilterRules(s?.MESSAGE_FILTER_RULES).length;
   const on = (v) => v === 'true' ? '✅' : '⬜';
@@ -54,7 +34,7 @@ function adminFeatureMenuKb(s, t) {
       { text: `${on(s.BOT_COMMAND_FILTER)} ${t('panel.cmdFilter')}`, callback_data: 'adm:tf' },
     ],
     [
-      { text: `🧩 ${t('panel.captchaType')}: ${capLabel}`, callback_data: 'adm:ct' },
+      { text: `${on(s.TURNSTILE_FALLBACK_ENABLED)} Turnstile`, callback_data: 'adm:ts' },
       { text: `⏱ ${t('panel.timeout')}: ${s.VERIFICATION_TIMEOUT || '300'}s`, callback_data: 'adm:to' },
     ],
     [

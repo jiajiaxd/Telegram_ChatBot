@@ -179,9 +179,9 @@ export class KVStore {
   }
 
   // Users
-  async getUser(userId) {
+  async getUser(userId, { fresh = false } = {}) {
     const key = `user:${userId}`
-    const cached = this._cacheGet(key)
+    const cached = fresh ? undefined : this._cacheGet(key)
     if (cached !== undefined) return cached
     const d = await this.kv.get(key)
     const parsed = d ? JSON.parse(d) : null
@@ -189,7 +189,7 @@ export class KVStore {
     return parsed
   }
   async upsertUser(u) {
-    const ex = await this.getUser(u.user_id)
+    const ex = await this.getUser(u.user_id, { fresh: true })
     const rec = { ...ex, ...u, created_at: ex?.created_at || new Date().toISOString() }
     await this.kv.put(`user:${u.user_id}`, JSON.stringify(rec))
     this._cacheSet(`user:${u.user_id}`, rec)
@@ -209,6 +209,7 @@ export class KVStore {
   async setUserVerified(userId, v) {
     const u = await this.getUser(userId)
     if (u) { u.is_verified = v ? 1 : 0; await this.kv.put(`user:${userId}`, JSON.stringify(u)) }
+    await this.kv.delete('stats:cache')
     _invalidateListsContaining('user:')
   }
   async blockUser(userId, reason, blockedBy, permanent) {
@@ -596,6 +597,8 @@ export class KVStore {
       'recent:',
       'thread:',
       'verify:',
+      'verify-reset:',
+      'turnstile:',
       'pending:',
       'pending_appeal:',
       'captcha_render:',

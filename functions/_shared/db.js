@@ -4,7 +4,6 @@ import { KVStore } from './db-kv.js'
 import { D1Store } from './db-d1.js'
 import { HyperdriveStore } from './db-hyperdrive.js'
 import { resolveActiveDb, autoRepairDb, switchDbStore, syncDbData } from './db-routing.js'
-import { ensureAdminInitializedOnce, finalizeInitialRegistration } from './admin-bootstrap.js'
 
 export { DEFAULT_SETTINGS }
 
@@ -61,7 +60,7 @@ export class DB {
   async setSetting(key, val) { return (await this._store()).setSetting(key, val) }
   async getAllSettings() { return (await this._store()).getAllSettings() }
 
-  async getUser(id) { return (await this._store()).getUser(id) }
+  async getUser(id, options) { return (await this._store()).getUser(id, options) }
   async upsertUser(u) { return (await this._store()).upsertUser(u) }
   async setUserThread(uid, tid) { return (await this._store()).setUserThread(uid, tid) }
   async getUserByThread(tid) { return (await this._store()).getUserByThread(tid) }
@@ -94,52 +93,12 @@ export class DB {
   async deleteUser(uid) { return (await this._store()).deleteUser(uid) }
   async getStats() { return (await this._store()).getStats() }
 
-  async webUserCount() { return (await this._store()).webUserCount() }
-  async createWebUser(u, h, opts) { return (await this._store()).createWebUser(u, h, opts) }
-  async getWebUser(u) { return (await this._store()).getWebUser(u) }
-  async getWebUserById(id) { return (await this._store()).getWebUserById(id) }
-  async updateWebUserPassword(id, h) { return (await this._store()).updateWebUserPassword(id, h) }
-  async updateWebUserUsername(id, u) { return (await this._store()).updateWebUserUsername(id, u) }
-  async setWebUserTotp(id, s, e) { return (await this._store()).setWebUserTotp(id, s, e) }
-  async setWebUserAdmin(id, isAdmin) {
-    const store = await this._store()
-    if (typeof store.setWebUserAdmin === 'function') return store.setWebUserAdmin(id, isAdmin)
-    return null
-  }
-
   async clearAppDataPreserveWebUsers() {
     const active = await this.getActiveDb()
 
     await this._kv.clearAppDataPreserveWebUsers(active)
     if (this._d1) await this._d1.clearAppDataPreserveWebUsers(active)
     if (this._hyperdrive) await this._hyperdrive.clearAppDataPreserveWebUsers(active)
-
-    this._activeStore = null
-  }
-
-  /** 全量导入：清空业务数据 + Web 登录账号 */
-  async clearAppDataIncludingWebUsers() {
-    const active = await this.getActiveDb()
-
-    if (typeof this._kv.clearAppDataIncludingWebUsers === 'function') {
-      await this._kv.clearAppDataIncludingWebUsers(active)
-    } else {
-      await this._kv.clearAppDataPreserveWebUsers(active)
-    }
-    if (this._d1) {
-      if (typeof this._d1.clearAppDataIncludingWebUsers === 'function') {
-        await this._d1.clearAppDataIncludingWebUsers(active)
-      } else {
-        await this._d1.clearAppDataPreserveWebUsers(active)
-      }
-    }
-    if (this._hyperdrive) {
-      if (typeof this._hyperdrive.clearAppDataIncludingWebUsers === 'function') {
-        await this._hyperdrive.clearAppDataIncludingWebUsers(active)
-      } else {
-        await this._hyperdrive.clearAppDataPreserveWebUsers(active)
-      }
-    }
 
     this._activeStore = null
   }
@@ -153,21 +112,6 @@ export class DB {
   /** Full sync from one store to another. Idempotent — safe to call multiple times. */
   async syncData(from, to) {
     await syncDbData({ kvStore: this._kv, d1Store: this._d1, hyperdriveStore: this._hyperdrive }, from, to)
-  }
-
-  /**
-   * On first boot, create the fallback admin/admins account.
-   * Once a real user registers (registerWebUser is called), we disable the
-   * fallback account so it can never be used again.
-   */
-  async getAllWebUsersRaw() { return (await this._store()).getAllWebUsersRaw() }
-
-  async ensureDefaultAdmin(env = {}) {
-    return ensureAdminInitializedOnce({ db: this, kv: this.kv, env })
-  }
-
-  async disableDefaultAdmin(registeredUserId = null) {
-    return finalizeInitialRegistration({ db: this, kv: this.kv, registeredUserId })
   }
 
 }

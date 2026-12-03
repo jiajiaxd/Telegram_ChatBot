@@ -3,32 +3,15 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=22" },
   "scripts": {
-    "build": "vite build",
-    "preview": "node server/index.js",
-    "preview:static": "vite preview",
+    "start": "node server/index.js",
     "server": "node server/index.js",
-    "server:dev": "node --watch server/index.js",
-    "stop": "node scripts/stop-server.js",
-    "server:stop": "node scripts/stop-server.js",
-    "admin": "node scripts/admin-recovery.js",
-    "admin:list": "node scripts/admin-recovery.js list",
-    "admin:reset": "node scripts/admin-recovery.js reset-password",
-    "lint": "eslint --ext .js,.vue src/ functions/ server/ scripts/ shared/",
-    "lint:fix": "eslint --ext .js,.vue src/ functions/ server/ scripts/ shared/ --fix"
-  },
-  "dependencies": {
-    "axios": "^1.7.0",
-    "pinia": "^2.1.0",
-    "vue": "^3.4.0",
-    "vue-router": "^4.3.0"
+    "lint": "eslint functions server shared tests",
+    "test": "node --test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@vitejs/plugin-vue": "^6.0.0",
-    "eslint": "^10.13.0",
-    "eslint-plugin-vue": "^10.11.1",
-    "vite": "^8.0.8",
-    "ws": "^8.22.0"
+    "eslint": "^10.13.0"
   }
 }
