@@ -20,11 +20,21 @@ export async function forwardUserMessage({ tg, db, kv, settings, t }, uid, { msg
   const user = await db.getUser(uid, { fresh: true });
   if (!user || user.is_blocked) return;
   let threadId = await getOrCreateThread(tg, db, user, chatId, kv, t);
-  let result = threadId && await tg.copyMsg({ chatId, fromChatId: uid, msgId, threadId });
-  if (threadId && !result?.ok) {
-    await db.clearUserThread(uid);
-    threadId = await getOrCreateThread(tg, db, user, chatId, kv, t);
-    result = threadId && await tg.copyMsg({ chatId, fromChatId: uid, msgId, threadId });
+  const copy = async tid => {
+    if (!tid) return null;
+    const result = await tg.copyMsg({ chatId, fromChatId: uid, msgId, threadId: tid });
+    if (!result?.ok) {
+      console.warn('[bot] copyMessage failed', { chatId, userId: uid, threadId: tid, msgId, result });
+    }
+    return result;
+  };
+
+  let result = await copy(threadId);
+  const missingTopic = result?.error_code === 400
+    && /^(?:Bad Request: )?(?:message thread not found|TOPIC_DELETED)$/i.test(result.description);
+  if (missingTopic && threadId === user.thread_id) {
+    threadId = await getOrCreateThread(tg, db, user, chatId, kv, t, { missingThreadId: threadId });
+    result = await copy(threadId);
   }
   if (!result?.ok) {
     await tg.sendMsg({ chatId: uid, text: t('sendFail') });

@@ -72,6 +72,7 @@ async function fixture(t, fallback = true) {
   let nextId = 100;
   const calls = [];
   let result = {};
+  let copyMessage;
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
     if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
       assert.equal(opts.body.get('secret'), env.TURNSTILE_SECRET_KEY);
@@ -80,6 +81,7 @@ async function fixture(t, fallback = true) {
     const method = new URL(url).pathname.split('/').at(-1);
     const body = JSON.parse(opts.body);
     calls.push({ method, body });
+    if (method === 'copyMessage' && copyMessage) return copyMessage(body);
     if (method === 'createForumTopic') return Response.json({ ok: true, result: { message_thread_id: 2 } });
     if (method === 'getUserProfilePhotos') return Response.json({ ok: true, result: { total_count: 0 } });
     return Response.json({ ok: true, result: { message_id: nextId++ } });
@@ -105,7 +107,11 @@ async function fixture(t, fallback = true) {
       ? { method: 'POST', body: new URLSearchParams({ 'cf-turnstile-response': token, initData }) } : undefined),
   });
   const challenge = () => db().getVerify(uid);
-  return { kv, db, calls, webhook, message, choose, open, challenge, setSiteverify: data => { result = data; } };
+  return {
+    kv, db, calls, webhook, message, choose, open, challenge,
+    setSiteverify: data => { result = data; },
+    setCopyMessage: mock => { copyMessage = mock; },
+  };
 }
 
 test('math, reset, saved message and stale callbacks', async t => {
@@ -215,4 +221,38 @@ test('wrong answer limit clears the pending message and both challenge paths', a
   assert.equal(bot.calls.some(x => x.method === 'copyMessage'), false);
   await bot.message('restart challenge');
   assert.notEqual((await bot.challenge()).challenge_id, v.challenge_id);
+});
+
+test('a copy error keeps the existing topic unless Telegram reports it missing', async t => {
+  const bot = await fixture(t);
+  const db = bot.db();
+  await db.upsertUser({ user_id: uid, first_name: 'Test' });
+  await db.setUserVerified(uid, true);
+  await db.setUserThread(uid, 50);
+
+  const apiError = (code, description) => Response.json({
+    ok: false, error_code: code, description,
+  }, { status: code });
+
+  for (const fail of [
+    () => { throw new Error('network timeout'); },
+    () => apiError(429, 'Too Many Requests: retry after 3'),
+    () => apiError(400, 'Bad Request: message to copy not found'),
+    () => apiError(400, 'Bad Request: TOPIC_CLOSED'),
+  ]) {
+    bot.setCopyMessage(fail);
+    await bot.message('copy failed');
+    assert.equal((await bot.db().getUser(uid)).thread_id, 50);
+    assert.equal((await bot.db().getUserByThread(50)).user_id, uid);
+    assert.equal(bot.calls.some(call => call.method === 'createForumTopic'), false);
+  }
+
+  bot.setCopyMessage(body => body.message_thread_id === 50
+    ? apiError(400, 'Bad Request: message thread not found')
+    : Response.json({ ok: true, result: { message_id: 20 } }));
+  await bot.message('after topic deletion');
+  assert.equal(bot.calls.filter(call => call.method === 'createForumTopic').length, 1);
+  assert.equal(await bot.db().getUserByThread(50), null);
+  assert.equal((await bot.db().getUser(uid)).thread_id, 2);
+  assert.equal((await bot.db().getMsgs(uid))[0].content, 'after topic deletion');
 });

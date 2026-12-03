@@ -4,7 +4,7 @@ import { name } from './tg.js';
 import { withUserLock } from './bot-utils.js';
 import { fullUserKb, buildCardText } from './bot-keyboard.js';
 
-export async function getOrCreateThread(tg, db, user, groupId, kv, t) {
+export async function getOrCreateThread(tg, db, user, groupId, kv, t, { missingThreadId } = {}) {
   if (user && user.user_id != null && user.id == null) {
     user = { ...user, id: user.user_id };
   }
@@ -13,21 +13,24 @@ export async function getOrCreateThread(tg, db, user, groupId, kv, t) {
     return null;
   }
 
-  const existing = await db.getUser(user.id);
-  if (existing?.thread_id) return existing.thread_id;
+  const reusable = record => record?.thread_id && record.thread_id !== missingThreadId;
+  const existing = await db.getUser(user.id, { fresh: true });
+  if (reusable(existing)) return existing.thread_id;
 
   const result = await withUserLock(
     kv,
     `thread:${user.id}`,
     async () => {
-      const u2 = await db.getUser(user.id);
-      if (u2?.thread_id) return u2.thread_id;
+      const current = await db.getUser(user.id, { fresh: true });
+      if (!current) return null;
+      if (reusable(current)) return current.thread_id;
 
       const baseTopicName = name(user) || t('thread.userTopic', { id: user.id });
       const topicName = `${baseTopicName} [${user.id}]`.slice(0, 128);
       const res = await tg.createTopic({ chatId: groupId, name: topicName });
       if (!res.ok) { console.error('createTopic failed:', res); return null; }
       const tid = res.result.message_thread_id;
+      if (current.thread_id) await db.clearUserThread(user.id);
       await db.setUserThread(user.id, tid);
       await sendCard(tg, db, user, groupId, tid, t);
       return tid;
@@ -36,8 +39,8 @@ export async function getOrCreateThread(tg, db, user, groupId, kv, t) {
   );
 
   if (!result.acquired) {
-    const fallback = await db.getUser(user.id);
-    return fallback?.thread_id || null;
+    const fallback = await db.getUser(user.id, { fresh: true });
+    return reusable(fallback) ? fallback.thread_id : null;
   }
 
   return result.value;

@@ -17,7 +17,12 @@ export class TG {
       });
       if (!r.ok) {
         const text = await r.text().catch(() => '');
-        return { ok: false, error_code: r.status, description: text };
+        let description = text;
+        try {
+          const error = JSON.parse(text);
+          if (typeof error?.description === 'string') description = error.description;
+        } catch {}
+        return { ok: false, error_code: r.status, description };
       }
       return r.json();
     } catch (e) {
